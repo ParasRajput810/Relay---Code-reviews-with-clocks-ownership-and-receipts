@@ -1,0 +1,34 @@
+services:
+  mongo:
+    image: mongo:7
+    volumes:
+      - mongodata:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+      target: prod
+    env_file: [.env]
+    environment:
+      MONGO_URL: mongodb://mongo:27017
+    depends_on:
+      mongo: {condition: service_healthy}
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      target: prod
+    ports:
+      - "${PORT:-8080}:80"
+    depends_on: [backend]
+    restart: unless-stopped
+
+volumes:
+  mongodata:
