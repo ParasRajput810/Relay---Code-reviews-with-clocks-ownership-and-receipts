@@ -25,6 +25,18 @@ async def _private(user: User | None, message: teams.Message) -> None:
     await teams.send_direct(getattr(user, "teams_webhook", None), message)
 
 
+async def _sprint_webhook(sprint_id) -> str | None:
+    if sprint_id is None:
+        return None
+    from app.core.security import decrypt
+    from app.models.entities import Sprint
+
+    sprint = await Sprint.get(sprint_id)
+    if sprint is None or not sprint.teams_webhook:
+        return None
+    return decrypt(sprint.teams_webhook)
+
+
 async def dispatch(result: Result) -> None:
     story = await Story.get(result.story_id)
     if story is None:
@@ -35,6 +47,7 @@ async def dispatch(result: Result) -> None:
 
     url = story_url(story.id)
     due = review.deadline_at.strftime("%a %d %b, %H:%M") if review.deadline_at else "soon"
+    webhook = await _sprint_webhook(story.sprint_id)
 
     if result.action == "reassigned":
         new_reviewer = await User.get(result.new_assignee_id) if result.new_assignee_id else None
@@ -62,6 +75,11 @@ async def dispatch(result: Result) -> None:
         await _private(
             assignee, teams.new_assignment(story.jira_key, review.slot, due, 0, url)
         )
+        if webhook:
+            await teams.send_channel(
+                teams.new_assignment(story.jira_key, review.slot, due, 0, url),
+                webhook=webhook,
+            )
 
     elif result.action == "escalated":
         await _private(None, teams.escalated(story.jira_key, review.slot, url))

@@ -1,15 +1,17 @@
 from __future__ import annotations
-from datetime import UTC
+
+from datetime import UTC, datetime
+
 from beanie import PydanticObjectId
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from datetime import datetime
+
 from app.core.deps import require_admin
-from app.models.entities import Sprint, SprintState 
-from app.models.entities import ScoreEntry, Sprint
 from app.models.entities import (
     Event,
     EventType,
+    Member,
+    ReviewStatus,
     Role,
     ScoreEntry,
     Sprint,
@@ -17,13 +19,10 @@ from app.models.entities import (
     Story,
     User,
     UserBadge,
-    ReviewStatus,
-    Member,
 )
 from app.services import presenter
 from app.services import review_engine as engine
 from app.services import sla_clock as clock
-
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
@@ -206,6 +205,86 @@ async def resume(sprint_id: str, admin: User = Depends(require_admin)):
         "frozen_hours": round(frozen_seconds / 3600, 2),
         "reviews_adjusted": adjusted,
     }
+
+
+class WebhookIn(BaseModel):
+    webhook: str = Field(default="", max_length=1000)
+
+
+async def _active_sprint_or_404() -> Sprint:
+    sprint = await Sprint.find_one(Sprint.state == SprintState.ACTIVE)
+    if sprint is None:
+        raise HTTPException(status_code=404, detail="No active sprint")
+    return sprint
+
+
+@router.get("/teams")
+async def teams_status(_: User = Depends(require_admin)):
+    sprint = await Sprint.find_one(Sprint.state == SprintState.ACTIVE)
+    configured = bool(sprint and sprint.teams_webhook)
+    return {
+        "configured": configured,
+        "sprint": sprint.name if sprint else None,
+        "hint": (
+            "In Teams: open the channel -> More options -> Workflows -> "
+            "'Post to a channel when a webhook request is received' -> copy the "
+            "URL it generates."
+        ),
+    }
+
+
+@router.put("/teams")
+async def set_teams_webhook(body: WebhookIn, admin: User = Depends(require_admin)):
+    from app.core.security import encrypt
+    from app.integrations import teams
+
+    sprint = await _active_sprint_or_404()
+    url = body.webhook.strip()
+
+    if not url:
+        sprint.teams_webhook = None
+        await sprint.save()
+        return {"configured": False, "verified": False}
+
+    # Validate and prove it works before saving, so a bad URL is never stored.
+    ok, error = await teams.send_to(
+        url,
+        teams.Message(
+            template="verify",
+            title="Relay is connected",
+            text=f"Review notifications for {sprint.name} will arrive here.",
+            private=False,
+        ),
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=error or "Teams rejected the webhook")
+
+    sprint.teams_webhook = encrypt(url)
+    await sprint.save()
+    return {"configured": True, "verified": True}
+
+
+@router.post("/teams/test")
+async def test_teams_webhook(admin: User = Depends(require_admin)):
+    from app.core.security import decrypt
+    from app.integrations import teams
+
+    sprint = await _active_sprint_or_404()
+    if not sprint.teams_webhook:
+        raise HTTPException(status_code=409, detail="No webhook set for this sprint")
+
+    ok, error = await teams.send_to(
+        decrypt(sprint.teams_webhook),
+        teams.Message(
+            template="test",
+            title="Relay test message",
+            text=f"Sent by {admin.display_name}. If you see this, Teams is wired up.",
+            private=False,
+        ),
+    )
+    if not ok:
+        raise HTTPException(status_code=502, detail=error or "Teams rejected the message")
+    return {"sent": True}
 
 
 @router.patch("/users/{user_id}/role")

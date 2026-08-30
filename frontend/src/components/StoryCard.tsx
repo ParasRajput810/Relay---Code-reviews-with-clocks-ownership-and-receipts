@@ -24,9 +24,7 @@ function SlotRow({ review }: { review: Review }) {
       <div style={{ minWidth: 0 }}>
         {pending && (
           <span className="slot-pending">
-            {review.slot === 1
-              ? 'Waiting on the pull request'
-              : `Starts when review ${review.slot - 1} lands`}
+            {'Waiting on the pull request'}
           </span>
         )}
         {escalated && (

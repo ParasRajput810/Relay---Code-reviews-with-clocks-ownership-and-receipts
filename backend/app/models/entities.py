@@ -184,6 +184,8 @@ class Sprint(Document):
     # Where this sprint's Jira lives, so issue links point somewhere real.
     site_url: str | None = None
 
+    teams_webhook: str | None = None
+
     members: list[Member] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utcnow)
 

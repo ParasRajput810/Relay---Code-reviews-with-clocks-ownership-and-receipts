@@ -31,8 +31,8 @@ const MULTIPLIERS = [
   },
   {
     name: 'Review slot',
-    range: '1.00× / 0.60×',
-    body: 'PR Review 1 is the deep first pass and catches most issues. PR Review 2 is a lighter confirmation and is weighted accordingly.',
+    range: '1.00× / 1.00×',
+    body: 'Both PR reviews carry equal weight — two independent sets of eyes, neither more important than the other.',
   },
   {
     name: 'Approved with no comments',

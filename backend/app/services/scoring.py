@@ -43,7 +43,7 @@ class ScoringWeights:
     depth: float = 0.40
 
     slot_weight_review_1: float = 1.00
-    slot_weight_review_2: float = 0.60
+    slot_weight_review_2: float = 1.00
 
     complexity_floor: float = 0.70
     complexity_ceiling: float = 2.20

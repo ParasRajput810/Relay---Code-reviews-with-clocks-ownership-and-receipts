@@ -156,6 +156,7 @@ async def start_review(
     now: datetime | None = None,
     reason: str = "Clock started",
     save: bool = True,
+    exclude_ids: set | None = None,
 ) -> Result:
     """Put a review on the clock, choosing someone if it has nobody."""
     now = now or clock.utcnow()
@@ -167,11 +168,17 @@ async def start_review(
     if assignee_id is None and review.assignee_id is None:
         if sprint is None:
             return Result(story.id, review.slot, "blocked", detail="Story has no sprint")
+        siblings = {
+            r.assignee_id
+            for r in story.reviews
+            if r.slot != review.slot and r.assignee_id
+        }
+        siblings |= exclude_ids or set()
         decision = picker.select_reviewer(
             await candidates_for(sprint),
             picker.Context(
                 author_id=story.author_id,
-                previous_holder_ids=set(),
+                previous_holder_ids=siblings,
                 breached_holder_ids=set(),
                 hop_count=review.hop_count,
                 max_hops=sprint.max_hops,
@@ -209,22 +216,46 @@ async def start_review(
 
 async def begin_cycle(
     story: Story, sprint: Sprint | None, now: datetime | None = None
-) -> Result | None:
-    """Open the window once implementation is done and a PR exists.
+) -> list[Result]:
+    now = now or clock.utcnow()
 
-    Idempotent: a duplicate webhook or a repeated poll will not restart a
-    clock that is already running.
-    """
-    first = story.review(1)
-    if first is None or first.status != ReviewStatus.PENDING:
-        return None
     if not story.has_pr:
-        return None
+        return []
     if not (story.ready_for_review or story.implementation_done_at):
-        return None
-    return await start_review(
-        story, first, sprint, now=now, reason="PR raised, implementation done"
-    )
+        return []
+
+    pending = [r for r in story.reviews if r.status == ReviewStatus.PENDING]
+    if not pending:
+        return []
+
+    results: list[Result] = []
+    taken: set = set()
+
+    for review in sorted(pending, key=lambda r: r.slot):
+        result = await start_review(
+            story,
+            review,
+            sprint,
+            now=now,
+            reason="Story marked ready for review",
+            exclude_ids=taken,
+            save=False,
+        )
+        if result.new_assignee_id:
+            taken.add(result.new_assignee_id)
+        results.append(result)
+
+    await story.save()
+    for result in results:
+        await _notify_started(story, result)
+    return results
+
+
+async def _notify_started(story: Story, result: Result) -> None:
+    if result.action == "started" and result.new_assignee_id:
+        from app.services import notifier
+
+        await notifier.dispatch(result)
 
 
 async def complete_review(
@@ -276,16 +307,8 @@ async def complete_review(
             open_row.assigned_at, now, cal
         )
 
-    # Advance before saving so both changes land in one write.
-    nxt = story.review(review.slot + 1)
-    advanced = False
-    if nxt is not None and nxt.status == ReviewStatus.PENDING:
-        await start_review(
-            story, nxt, sprint, now=now,
-            reason=f"PR Review {review.slot} completed", save=False,
-        )
-        advanced = True
-
+    # Reviews are independent now, so completing one does not start another —
+    # they all started together when the story became ready.
     await story.save()
 
     if review.assignee_id:
@@ -315,11 +338,7 @@ async def complete_review(
         "completed",
         previous_assignee_id=review.assignee_id,
         points=receipt.total,
-        detail=(
-            f"Advanced to PR Review {review.slot + 1}"
-            if advanced
-            else "Review phase complete for this story"
-        ),
+        detail="Review complete",
     )
 
 

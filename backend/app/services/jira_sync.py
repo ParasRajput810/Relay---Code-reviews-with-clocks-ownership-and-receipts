@@ -296,11 +296,21 @@ async def import_stories(jira: JiraClient, sprint: Sprint, report: Report) -> No
         slots = [(t["slot"], t) for t in inventory if t["slot"]]
         if not slots:
             found = [t["summary"] for t in inventory]
-            report.skipped.append(
-                f"{key}: no 'PR Review' sub-task"
-                + (f" — sub-tasks found: {', '.join(found[:6])}" if found else "")
-            )
-            continue
+            story_status = readiness.status_name(fields)
+            if readiness.READY_STATUS_RE.search(story_status or ""):
+                slots = [(1, {"key": None, "summary": "PR Review", "kind": "review",
+                              "status": story_status, "done": False, "slot": 1,
+                              "assignee": None})]
+                report.notes.append(
+                    f"{key}: status '{story_status}' but no PR Review sub-task — "
+                    "tracking with an implicit review"
+                )
+            else:
+                report.skipped.append(
+                    f"{key}: no 'PR Review' sub-task"
+                    + (f" — sub-tasks found: {', '.join(found[:6])}" if found else "")
+                )
+                continue
 
         story = await Story.find_one(Story.jira_key == key)
         author = await upsert_user(
@@ -438,7 +448,6 @@ async def link_pull_requests(
     known_repos = {pr.repo for story in stories for pr in story.prs if pr.repo}
     if known_repos:
         candidates = [r for r in repos if r.get("slug") in known_repos]
-
         extra = [r for r in repos if r.get("slug") not in known_repos][:5]
         repos = candidates + extra
     else:
@@ -547,10 +556,10 @@ async def reconcile(
         subtask_status = await subtask_status_map(jira, sprint, report)
 
     for story in await Story.find(Story.sprint_id == sprint.id).to_list():
-        result = await engine.begin_cycle(story, sprint)
-        if result and result.action == "started":
-            report.clocks_started += 1
-            await notifier.dispatch(result)
+        results = await engine.begin_cycle(story, sprint)
+        started = [r for r in results if r.action == "started"]
+        if started:
+            report.clocks_started += len(started)
             story = await Story.get(story.id)
 
         for review in sorted(story.reviews, key=lambda r: r.slot):
@@ -720,10 +729,8 @@ async def import_single_story(
     await link_pull_requests(sprint, report, bitbucket)
 
     story = await Story.get(story.id)
-    result = await engine.begin_cycle(story, sprint)
-    if result and result.action == "started":
-        report.clocks_started += 1
-        await notifier.dispatch(result)
+    results = await engine.begin_cycle(story, sprint)
+    report.clocks_started += sum(1 for r in results if r.action == "started")
 
     return report
 

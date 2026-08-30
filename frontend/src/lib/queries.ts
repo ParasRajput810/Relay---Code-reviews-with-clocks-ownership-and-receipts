@@ -481,9 +481,37 @@ export function useHandover() {
 }
 
 
+/** Stories where this person still owes a pull request. */
 export const useMyWork = () =>
   useQuery({
     queryKey: ['work', 'mine'],
     queryFn: () => api.get<MyWork>('/reviews/my-work'),
     ...LIVE,
   });
+
+
+export const useTeamsStatus = () =>
+  useQuery({
+    queryKey: ['teams', 'status'],
+    queryFn: () =>
+      api.get<{ configured: boolean; sprint: string | null; hint: string }>(
+        '/admin/teams',
+      ),
+  });
+
+export function useSetTeamsWebhook() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (webhook: string) =>
+      api.put<{ configured: boolean; verified: boolean }>('/admin/teams', {
+        webhook,
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['teams', 'status'] }),
+  });
+}
+
+export function useTeamsTest() {
+  return useMutation({
+    mutationFn: () => api.post<{ sent: boolean }>('/admin/teams/test'),
+  });
+}

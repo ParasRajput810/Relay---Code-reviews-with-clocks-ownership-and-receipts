@@ -163,7 +163,7 @@ def rescue_shoutout(rescuer: str, story_key: str, url: str) -> Message:
 # Delivery
 # --------------------------------------------------------------------------
 async def _post(url: str, payload: dict) -> tuple[bool, str | None]:
-    if not settings.teams_enabled or not url:
+    if not url:
         log.info("[teams dry-run] %s", payload["attachments"][0]["content"]["body"][0]["text"])
         return True, None
     try:
@@ -181,7 +181,9 @@ async def send_direct(user_webhook: str | None, message: Message) -> tuple[bool,
     return await _post(user_webhook or settings.TEAMS_WEBHOOK_URL, message.to_adaptive_card())
 
 
-async def send_channel(message: Message) -> tuple[bool, str | None]:
+async def send_channel(
+    message: Message, webhook: str | None = None
+) -> tuple[bool, str | None]:
     """Deliver to the shared channel - celebrations only.
 
     The guard below is the tone rule made structural. If a private template
@@ -192,4 +194,21 @@ async def send_channel(message: Message) -> tuple[bool, str | None]:
         raise ValueError(
             f"Template '{message.template}' is private and must not be sent to a channel"
         )
-    return await _post(settings.TEAMS_WEBHOOK_URL, message.to_adaptive_card())
+    return await _post(webhook or settings.TEAMS_WEBHOOK_URL, message.to_adaptive_card())
+
+
+TEAMS_HOST_HINT = "webhook.office.com"
+
+
+async def send_to(webhook: str, message: Message) -> tuple[bool, str | None]:
+    url = (webhook or "").strip()
+    if not url:
+        return False, "No webhook URL provided"
+    if not url.startswith("https://"):
+        return False, "A Teams webhook URL must start with https://"
+    if TEAMS_HOST_HINT not in url and "logic.azure.com" not in url:
+        return False, (
+            "That does not look like a Teams webhook. It should contain "
+            f"'{TEAMS_HOST_HINT}' (Connectors) or 'logic.azure.com' (Workflows)."
+        )
+    return await _post(url, message.to_adaptive_card())

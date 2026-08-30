@@ -48,14 +48,9 @@ def sla_of(review: Review, cal: clock.WorkCalendar, now: datetime | None = None)
 
 
 def waiting_reason(review: Review, story: Story) -> str | None:
+    
     if review.status != ReviewStatus.PENDING:
         return None
-
-    earlier = [r for r in story.reviews if r.slot < review.slot]
-    unfinished = [r for r in earlier if r.status != ReviewStatus.COMPLETED]
-    if unfinished:
-        first = min(unfinished, key=lambda r: r.slot)
-        return f"Starts when PR Review {first.slot} lands"
 
     if not story.has_pr:
         return (

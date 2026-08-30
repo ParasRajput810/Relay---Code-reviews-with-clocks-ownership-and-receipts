@@ -9,11 +9,66 @@ import {
 } from '../../lib/queries';
 import { Avatar, Loading } from '../../components/Primitives';
 import { PeoplePicker } from '../../components/PeoplePicker';
+import { useTeamsStatus, useTeamsTest } from '../../lib/queries';
 
 /**
  * People: who is an admin, who is available, and pulling the team in from
  * the Bitbucket workspace rather than waiting for each person to sign in.
  */
+function TeamsCard() {
+  const status = useTeamsStatus();
+  const test = useTeamsTest();
+  const [msg, setMsg] = useState<string | null>(null);
+  const configured = status.data?.configured;
+
+  return (
+    <div
+      className="card"
+      style={{
+        padding: 18,
+        marginBottom: 18,
+        borderColor: configured
+          ? 'color-mix(in oklch, var(--fresh) 40%, transparent)'
+          : 'color-mix(in oklch, var(--warning) 40%, transparent)',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <i
+          className="ct-dot"
+          style={{ background: configured ? 'var(--fresh)' : 'var(--warning)' }}
+        />
+        <b style={{ fontSize: 14 }}>
+          {configured ? 'Teams notifications on' : 'Teams notifications off'}
+        </b>
+      </div>
+      <p style={{ fontSize: 12, color: 'var(--ink-4)', marginTop: 10, lineHeight: 1.6 }}>
+        {configured
+          ? 'When a review is auto-assigned, the channel is notified. Send a test to confirm.'
+          : 'Add TEAMS_WEBHOOK_URL to .env and restart. In Teams: open the channel → More options → Workflows (or Connectors) → Incoming Webhook → copy the URL.'}
+      </p>
+      {configured && (
+        <div style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center' }}>
+          <button
+            className="btn"
+            disabled={test.isPending}
+            onClick={async () => {
+              try {
+                await test.mutateAsync();
+                setMsg('Sent. Check the channel.');
+              } catch (e) {
+                setMsg((e as Error).message);
+              }
+            }}
+          >
+            {test.isPending ? 'Sending…' : 'Send a test message'}
+          </button>
+          {msg && <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>{msg}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function People() {
   const users = useAllUsers();
   const { setRole, setAway } = usePeopleControls();
@@ -135,6 +190,8 @@ export default function People() {
           </p>
         </div>
       )}
+
+      <TeamsCard />
 
       <div className="card" style={{ padding: '18px 12px 6px' }}>
         <table className="table">
