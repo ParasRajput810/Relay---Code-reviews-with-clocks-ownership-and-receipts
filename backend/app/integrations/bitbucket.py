@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 import httpx
 
 from app.core.config import settings
+from app.core.ratelimit import BITBUCKET as BB_BUDGET
 from app.core.security import decrypt, encrypt
 from app.models.entities import BitbucketTokens, User
 
@@ -178,6 +179,7 @@ class BitbucketClient:
     async def _get(self, path: str, params: dict | None = None) -> dict:
         if not self._workspace:
             raise BitbucketError("BITBUCKET_WORKSPACE is not set.")
+        await BB_BUDGET.take()
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.get(
                 f"{API}{path}", headers=await self._headers(), params=params
@@ -218,6 +220,7 @@ class BitbucketClient:
             nxt = page.get("next")
             if not nxt or len(out) >= limit:
                 break
+            await BB_BUDGET.take()
             async with httpx.AsyncClient(timeout=30) as client:
                 resp = await client.get(nxt, headers=await self._headers())
             if resp.status_code >= 400:
@@ -376,6 +379,49 @@ class BitbucketClient:
                 }
             )
         return parsed
+
+    async def _put(self, path: str, payload: dict) -> dict:
+        await BB_BUDGET.take()
+        async with httpx.AsyncClient(timeout=30) as client:
+            resp = await client.put(
+                f"{API}{path}",
+                headers={**await self._headers(), "Content-Type": "application/json"},
+                json=payload,
+            )
+        if resp.status_code in (401, 403):
+            raise BitbucketError(
+                "Bitbucket would not let Relay change the reviewers. The OAuth "
+                "consumer needs the Pull requests: Write permission."
+            )
+        if resp.status_code >= 400:
+            raise BitbucketError(f"Bitbucket returned {resp.status_code}: {resp.text[:200]}")
+        return resp.json() if resp.content else {}
+
+    async def pull_request(self, repo: str, pr_id: str) -> dict:
+        return await self._get(f"/repositories/{self._workspace}/{repo}/pullrequests/{pr_id}")
+
+    async def set_reviewer(
+        self, repo: str, pr_id: str, add_uuid: str | None, remove_uuid: str | None = None
+    ) -> dict:
+        if not add_uuid and not remove_uuid:
+            return {"skipped": "nothing to change"}
+
+        pr = await self.pull_request(repo, pr_id)
+        reviewers = pr.get("reviewers") or []
+        keep = [
+            r
+            for r in reviewers
+            if (r.get("uuid") or r.get("account_id")) != remove_uuid
+        ]
+
+        already = {(r.get("uuid") or r.get("account_id")) for r in keep}
+        if add_uuid and add_uuid not in already:
+            keep.append({"uuid": add_uuid} if add_uuid.startswith("{") else {"account_id": add_uuid})
+
+        return await self._put(
+            f"/repositories/{self._workspace}/{repo}/pullrequests/{pr_id}",
+            {"title": pr.get("title") or "", "reviewers": keep},
+        )
 
     async def pr_diffstat(self, repo: str, pr_id: str) -> dict:
         """Lines added+removed and files touched - the complexity input."""

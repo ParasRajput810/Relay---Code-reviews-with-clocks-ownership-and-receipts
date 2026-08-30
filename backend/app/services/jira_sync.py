@@ -1,18 +1,3 @@
-"""Jira and Bitbucket import, and state reconciliation.
-
-Polling rather than webhooks. Webhooks need an internet-reachable host, which
-a laptop is not - polling reads the same truth and drives the same engine
-calls, so the whole lifecycle can be exercised locally and in production
-without exposing anything.
-
-    import  - pull sprint, stories, and their PR Review sub-tasks
-    link    - attach Bitbucket pull requests by Jira key
-    reconcile - start clocks that should be running, close reviews Jira says
-                are done
-
-All three are idempotent. Running them twice changes nothing already correct.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -33,9 +18,10 @@ from app.models.entities import (
     Sprint,
     SprintState,
     Story,
+    SubTask,
     User,
 )
-from app.services import notifier, recap
+from app.services import notifier, readiness, recap
 from app.services import review_engine as engine
 from app.services import sla_clock as clock
 
@@ -43,6 +29,8 @@ log = logging.getLogger(__name__)
 
 DONE_CATEGORIES = {"done"}
 DONE_NAMES = {"done", "closed", "resolved", "complete", "completed"}
+
+MAX_REPOS_FIRST_SCAN = 12
 
 PR_REVIEW_RE = re.compile(r"\bpr\s*[-_ ]?\s*review\b\D{0,4}(\d+)?", re.IGNORECASE)
 IMPLEMENTATION_RE = re.compile(r"\bimplement", re.IGNORECASE)
@@ -88,7 +76,11 @@ def is_done(fields: dict) -> bool:
     return category in DONE_CATEGORIES or (status.get("name") or "").lower() in DONE_NAMES
 
 
-def review_slot(summary: str) -> int | None:
+def review_slot(summary: str) -> int | None:  # noqa: D401 - delegates
+    return readiness.review_slot(summary)
+
+
+def _legacy_review_slot(summary: str) -> int | None:
     """Which slot a sub-task name refers to.
 
     A bare "PR Review" with no number counts as slot 1 - plenty of teams only
@@ -285,23 +277,29 @@ async def import_stories(jira: JiraClient, sprint: Sprint, report: Report) -> No
                 with contextlib.suppress(JiraError):
                     children.append(await jira.issue(stub["key"]))
 
-        slots = [
-            (review_slot((c.get("fields") or {}).get("summary", "")), c) for c in children
-        ]
-        slots = [(n, c) for n, c in slots if n]
-        if not slots:
-            # Name what was actually there. "No PR Review sub-task" on its own
-            # leaves you guessing whether the sub-tasks are named differently
-            # or were not returned at all.
-            found = [
-                (c.get("fields") or {}).get("summary", "?") for c in children
-            ]
-            detail = (
-                f"sub-tasks found: {', '.join(found[:6])}"
-                if found
-                else "no sub-tasks returned by Jira"
+        inventory: list[dict] = []
+        for child in children:
+            cf = child.get("fields") or {}
+            summary_text = cf.get("summary") or ""
+            inventory.append(
+                {
+                    "key": child.get("key") or "",
+                    "summary": summary_text,
+                    "kind": str(readiness.classify(summary_text)),
+                    "status": readiness.status_name(cf),
+                    "done": readiness.is_done(cf),
+                    "slot": readiness.review_slot(summary_text),
+                    "assignee": cf.get("assignee"),
+                }
             )
-            report.skipped.append(f"{key}: no 'PR Review' sub-task - {detail}")
+
+        slots = [(t["slot"], t) for t in inventory if t["slot"]]
+        if not slots:
+            found = [t["summary"] for t in inventory]
+            report.skipped.append(
+                f"{key}: no 'PR Review' sub-task"
+                + (f" — sub-tasks found: {', '.join(found[:6])}" if found else "")
+            )
             continue
 
         story = await Story.find_one(Story.jira_key == key)
@@ -309,12 +307,9 @@ async def import_stories(jira: JiraClient, sprint: Sprint, report: Report) -> No
             fields.get("assignee") or fields.get("creator") or fields.get("reporter")
         )
         if author is None:
-            # Rebuilt parents carry no people. Whoever did the implementation
-            # is the closest thing to the story's author.
-            for child in children:
-                child_fields = child.get("fields") or {}
-                if IMPLEMENTATION_RE.search(child_fields.get("summary") or ""):
-                    author = await upsert_user(child_fields.get("assignee"))
+            for task in inventory:
+                if task["kind"] == "work" and task.get("assignee"):
+                    author = await upsert_user(task["assignee"])
                     if author:
                         break
         if author:
@@ -328,21 +323,48 @@ async def import_stories(jira: JiraClient, sprint: Sprint, report: Report) -> No
 
         story.jira_issue_id = issue.get("id")
         story.summary = fields.get("summary") or story.summary
+        story.jira_status = readiness.status_name(fields)
         story.sprint_id = sprint.id
         if author:
             story.author_id = author.id
 
-        for child in children:
-            child_fields = child.get("fields") or {}
-            if IMPLEMENTATION_RE.search(child_fields.get("summary") or "") and is_done(
-                child_fields
-            ):
-                story.implementation_done_at = story.implementation_done_at or clock.utcnow()
+        subtasks: list[SubTask] = []
+        for task in inventory:
+            assignee = await upsert_user(task.get("assignee"))
+            if assignee:
+                roster.add(assignee.id)
+            subtasks.append(
+                SubTask(
+                    key=task["key"],
+                    summary=task["summary"],
+                    kind=task["kind"],
+                    status=task["status"],
+                    done=task["done"],
+                    assignee_id=assignee.id if assignee else None,
+                    slot=task["slot"],
+                )
+            )
+        story.subtasks = subtasks
+
+        verdict = readiness.assess(
+            subtasks=[
+                {"summary": t.summary, "done": t.done, "key": t.key} for t in subtasks
+            ],
+            story_status=story.jira_status,
+            has_pr=story.has_pr,
+        )
+        story.ready_reason = verdict.reason
+        story.ready_signal = verdict.signal
+
+        if verdict.ready and not story.implementation_done_at:
+            story.implementation_done_at = clock.utcnow()
 
         seen: set[int] = set()
-        for slot, child in sorted(slots, key=lambda pair: pair[0]):
+        for slot, task in sorted(slots, key=lambda pair: pair[0]):
             if slot in seen:
-                report.skipped.append(f"{child.get('key')}: duplicate PR Review {slot} on {key}")
+                report.skipped.append(
+                    f"{task['key']}: duplicate PR Review {slot} on {key}"
+                )
                 continue
             seen.add(slot)
 
@@ -352,14 +374,13 @@ async def import_stories(jira: JiraClient, sprint: Sprint, report: Report) -> No
                 story.reviews.append(review)
                 report.reviews_created += 1
 
-            review.jira_subtask_key = child.get("key")
+            review.jira_subtask_key = task["key"]
 
             # Adopt Jira's assignee only before the clock starts; afterwards
             # Relay owns the assignment.
-            assignee = await upsert_user((child.get("fields") or {}).get("assignee"))
-            if assignee:
-                roster.add(assignee.id)
-                if review.status == ReviewStatus.PENDING:
+            if review.status == ReviewStatus.PENDING and task.get("assignee"):
+                assignee = await upsert_user(task["assignee"])
+                if assignee:
                     review.assignee_id = assignee.id
 
         story.reviews.sort(key=lambda r: r.slot)
@@ -414,6 +435,15 @@ async def link_pull_requests(
         report.notes.append(str(exc))
         return
 
+    known_repos = {pr.repo for story in stories for pr in story.prs if pr.repo}
+    if known_repos:
+        candidates = [r for r in repos if r.get("slug") in known_repos]
+
+        extra = [r for r in repos if r.get("slug") not in known_repos][:5]
+        repos = candidates + extra
+    else:
+        repos = repos[:MAX_REPOS_FIRST_SCAN]
+
     # A story can legitimately have a pull request in several repos - a
     # backend change and a frontend change for one ticket. All of them are
     # attached, and their sizes sum, because the review covers the lot.
@@ -439,6 +469,12 @@ async def link_pull_requests(
                 existing = PullRequest(id=pr["pr_id"], repo=slug)
                 story.prs.append(existing)
 
+            changed = (
+                existing.url != pr["url"]
+                or existing.title != pr["title"]
+                or existing.state != pr.get("state")
+            )
+
             existing.url = pr["url"]
             existing.title = pr["title"]
             existing.state = pr.get("state")
@@ -446,17 +482,24 @@ async def link_pull_requests(
                 pr.get("created_on")
             ) or clock.utcnow()
 
-            stats = await client.pr_diffstat(slug, pr["pr_id"])
-            if stats:
-                existing.lines_changed = stats.get("lines_changed", existing.lines_changed)
-                existing.files_changed = stats.get("files_changed", existing.files_changed)
+            needs_size = is_new or changed or existing.lines_changed == 0
+            if needs_size:
+                stats = await client.pr_diffstat(slug, pr["pr_id"])
+                if stats:
+                    existing.lines_changed = stats.get(
+                        "lines_changed", existing.lines_changed
+                    )
+                    existing.files_changed = stats.get(
+                        "files_changed", existing.files_changed
+                    )
 
             # A raised PR is itself evidence implementation finished, even if
             # nobody remembered to tick the sub-task.
             if not story.implementation_done_at:
                 story.implementation_done_at = existing.opened_at
 
-            await story.save()
+            if is_new or changed or needs_size:
+                await story.save()
             if is_new:
                 report.prs_linked += 1
 
@@ -469,19 +512,39 @@ async def link_pull_requests(
         )
 
 
-# --------------------------------------------------------------------------
-# Reconcile
-# --------------------------------------------------------------------------
+async def subtask_status_map(
+    jira: JiraClient, sprint: Sprint, report: Report | None = None
+) -> dict[str, dict]:
+    if not sprint.jira_sprint_id:
+        return {}
+    try:
+        issues = await jira.sprint_issues(sprint.jira_sprint_id, sprint.jira_board_id)
+    except JiraError as exc:
+        if report is not None:
+            report.skipped.append(f"sprint listing: {exc}")
+        return {}
+    return {
+        issue["key"]: (issue.get("fields") or {})
+        for issue in issues
+        if issue.get("key")
+    }
+
+
+
 async def reconcile(
     jira: JiraClient,
     sprint: Sprint,
     report: Report | None = None,
     bitbucket: BitbucketClient | None = None,
+    subtask_status: dict[str, dict] | None = None,
 ) -> Report:
     report = report or Report(sprint=sprint.name)
 
     # Link PRs first: the clock cannot start without one.
     await link_pull_requests(sprint, report, bitbucket)
+
+    if subtask_status is None:
+        subtask_status = await subtask_status_map(jira, sprint, report)
 
     for story in await Story.find(Story.sprint_id == sprint.id).to_list():
         result = await engine.begin_cycle(story, sprint)
@@ -493,12 +556,16 @@ async def reconcile(
         for review in sorted(story.reviews, key=lambda r: r.slot):
             if not review.jira_subtask_key or review.status == ReviewStatus.COMPLETED:
                 continue
-            try:
-                remote = await jira.issue(review.jira_subtask_key)
-            except JiraError as exc:
-                report.skipped.append(f"{review.jira_subtask_key}: {exc}")
-                continue
-            if not is_done(remote.get("fields") or {}):
+
+            fields = subtask_status.get(review.jira_subtask_key)
+            if fields is None:
+                try:
+                    fields = (await jira.issue(review.jira_subtask_key)).get("fields") or {}
+                except JiraError as exc:
+                    report.skipped.append(f"{review.jira_subtask_key}: {exc}")
+                    continue
+
+            if not is_done(fields):
                 continue
 
             if review.status == ReviewStatus.PENDING:
@@ -550,7 +617,8 @@ async def sync_active(
 
     report = Report(sprint=sprint.name)
     await import_stories(jira, sprint, report)
-    await reconcile(jira, sprint, report, bitbucket)
+    statuses = await subtask_status_map(jira, sprint, report)
+    await reconcile(jira, sprint, report, bitbucket, subtask_status=statuses)
     return report
 
 

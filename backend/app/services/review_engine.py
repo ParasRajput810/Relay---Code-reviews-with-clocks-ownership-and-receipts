@@ -218,7 +218,9 @@ async def begin_cycle(
     first = story.review(1)
     if first is None or first.status != ReviewStatus.PENDING:
         return None
-    if not story.has_pr or not story.implementation_done_at:
+    if not story.has_pr:
+        return None
+    if not (story.ready_for_review or story.implementation_done_at):
         return None
     return await start_review(
         story, first, sprint, now=now, reason="PR raised, implementation done"

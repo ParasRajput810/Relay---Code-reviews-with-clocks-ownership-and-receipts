@@ -1,0 +1,72 @@
+services:
+  mongo:
+    command: ["mongod", "--bind_ip", "0.0.0.0"]
+    volumes:
+      - mongodata:/data/db
+      - ./backups:/backups
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 1G}
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+      target: prod
+    env_file: [.env]
+    environment:
+      MONGO_URL: mongodb://mongo:27017
+    depends_on:
+      mongo: {condition: service_healthy}
+    expose: ["8000"]
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 768M}
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request;urllib.request.urlopen('http://localhost:8000/api/v1/health')"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ./frontend
+      target: prod
+    depends_on: [backend]
+    networks:
+      - default        
+      - traefik        
+    expose: ["80"]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${TRAEFIK_NETWORK:-traefik}"
+
+      # HTTPS
+      - "traefik.http.routers.relay.rule=Host(`${RELAY_HOST}`)"
+      - "traefik.http.routers.relay.entrypoints=${TRAEFIK_HTTPS_ENTRYPOINT:-websecure}"
+      - "traefik.http.routers.relay.tls=true"
+      - "traefik.http.routers.relay.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-letsencrypt}"
+      - "traefik.http.services.relay.loadbalancer.server.port=80"
+      - "traefik.http.routers.relay-insecure.rule=Host(`${RELAY_HOST}`)"
+      - "traefik.http.routers.relay-insecure.entrypoints=${TRAEFIK_HTTP_ENTRYPOINT:-web}"
+      - "traefik.http.routers.relay-insecure.middlewares=relay-https"
+      - "traefik.http.middlewares.relay-https.redirectscheme.scheme=https"
+      - "traefik.http.middlewares.relay-https.redirectscheme.permanent=true"
+
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik}
+
+volumes:
+  mongodata:

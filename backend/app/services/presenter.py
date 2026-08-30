@@ -47,6 +47,26 @@ def sla_of(review: Review, cal: clock.WorkCalendar, now: datetime | None = None)
     return data
 
 
+def waiting_reason(review: Review, story: Story) -> str | None:
+    if review.status != ReviewStatus.PENDING:
+        return None
+
+    earlier = [r for r in story.reviews if r.slot < review.slot]
+    unfinished = [r for r in earlier if r.status != ReviewStatus.COMPLETED]
+    if unfinished:
+        first = min(unfinished, key=lambda r: r.slot)
+        return f"Starts when PR Review {first.slot} lands"
+
+    if not story.has_pr:
+        return (
+            "Waiting for a pull request. Relay matches them by the Jira key in "
+            "the branch name or title."
+        )
+    if not story.implementation_done_at:
+        return "Waiting for the Implementation sub-task to be marked done"
+    return "Waiting to start"
+
+
 def review_out(
     review: Review,
     story: Story,
@@ -81,6 +101,7 @@ def review_out(
         "receipt": review.score_receipt,
         "escalation_note": review.escalation_note,
         "escalated_at": review.escalated_at,
+        "waiting_reason": waiting_reason(review, story),
     }
 
 

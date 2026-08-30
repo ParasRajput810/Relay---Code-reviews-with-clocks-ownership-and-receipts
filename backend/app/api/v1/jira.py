@@ -1,20 +1,18 @@
 from __future__ import annotations
+
+import httpx
 from beanie import PydanticObjectId
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-import httpx
-from app.core.security import decrypt
+
 from app.core.config import settings
 from app.core.deps import require_admin
+from app.core.security import decrypt
 from app.integrations import bitbucket as bb
 from app.integrations.bitbucket import BitbucketError
 from app.integrations.jira import JiraError, accessible_resources, client_for_user
-from app.models.entities import Sprint, Story, User
+from app.models.entities import Member, Role, Sprint, SprintState, Story, User
 from app.services import jira_sync
-from app.models.entities import Sprint, SprintState
-from app.models.entities import Member, Role, Sprint, SprintState
-
-
 
 router = APIRouter(prefix="/jira", tags=["jira"], dependencies=[Depends(require_admin)])
 
@@ -73,7 +71,7 @@ async def status(user: User = Depends(require_admin)):
         except BitbucketError as exc:
             bb_detail = str(exc)
 
-    sprints = await Sprint.find(Sprint.jira_sprint_id != None).to_list()
+    sprints = await Sprint.find(Sprint.jira_sprint_id != None).to_list()  # noqa: E711
     return {
         "connected": jira_ok,
         "detail": jira_detail,
@@ -167,6 +165,13 @@ async def diagnose(user: User = Depends(require_admin)):
         "site_scopes": sorted(site_scopes),
         "probes": results,
     }
+
+
+@router.get("/rate-budget")
+async def rate_budget(_: User = Depends(require_admin)):
+    from app.core.ratelimit import snapshot
+
+    return snapshot()
 
 
 @router.get("/people/debug")
@@ -546,7 +551,7 @@ async def bitbucket_members(user: User = Depends(require_admin)):
 
     known = {
         u.bitbucket_uuid: u
-        for u in await User.find(User.bitbucket_uuid != None).to_list()
+        for u in await User.find(User.bitbucket_uuid != None).to_list()  
     }
     by_name = {u.display_name.lower(): u for u in await User.find_all().to_list()}
 

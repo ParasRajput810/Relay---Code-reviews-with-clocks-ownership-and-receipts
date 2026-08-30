@@ -20,6 +20,7 @@ from app.services import leaderboard as lb
 from app.services import notifier, presenter, scoring
 from app.services import recap as recap_svc
 from app.services import review_engine as engine
+from app.services import sla_clock as clock
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
@@ -275,12 +276,112 @@ async def analytics(sprint_id: str | None = None, fallback: Sprint | None = Depe
         key=lambda r: r["sla_hit_rate"],
     )[:5]
 
+    stories = await Story.find(Story.sprint_id == sprint.id).to_list()
+
+    repos: dict[str, dict] = {}
+    for story in stories:
+        for pr in story.prs:
+            if not pr.repo:
+                continue
+            entry = repos.setdefault(
+                pr.repo,
+                {
+                    "repo": pr.repo,
+                    "open": 0,
+                    "merged": 0,
+                    "stories": 0,
+                    "lines": 0,
+                    "reviews_outstanding": 0,
+                    "reviews_done": 0,
+                },
+            )
+            entry["stories"] += 1
+            entry["lines"] += pr.lines_changed
+            if (pr.state or "").upper() == "MERGED":
+                entry["merged"] += 1
+            else:
+                entry["open"] += 1
+            for review in story.reviews:
+                if review.status == ReviewStatus.COMPLETED:
+                    entry["reviews_done"] += 1
+                else:
+                    entry["reviews_outstanding"] += 1
+
+    by_repo = sorted(repos.values(), key=lambda r: -r["reviews_outstanding"])
+
+    states = {"pending": 0, "active": 0, "completed": 0, "escalated": 0}
+    breached_now = 0
+    for story in stories:
+        for review in story.reviews:
+            key = str(review.status)
+            if key in states:
+                states[key] += 1
+            if review.status == ReviewStatus.ACTIVE and review.started_at:
+                elapsed = clock.working_seconds_between(review.started_at, clock.utcnow(), cal)
+                if elapsed >= review.sla_hours * 3600:
+                    breached_now += 1
+
+    
+    story_states = {"not_started": 0, "in_review": 0, "completed": 0}
+    for story in stories:
+        if not story.reviews:
+            story_states["not_started"] += 1
+            continue
+        if all(r.status == ReviewStatus.COMPLETED for r in story.reviews):
+            story_states["completed"] += 1
+        elif any(
+            r.status in (ReviewStatus.ACTIVE, ReviewStatus.ESCALATED)
+            or r.status == ReviewStatus.COMPLETED
+            for r in story.reviews
+        ):
+            story_states["in_review"] += 1
+        else:
+            story_states["not_started"] += 1
+
+    progress = []
+    for s in reversed(recent):
+        s_stories = await Story.find(Story.sprint_id == s.id).to_list()
+        picked = done = waiting = 0
+        for story in s_stories:
+            if not story.reviews:
+                waiting += 1
+            elif all(r.status == ReviewStatus.COMPLETED for r in story.reviews):
+                done += 1
+            elif any(
+                r.status in (ReviewStatus.ACTIVE, ReviewStatus.ESCALATED, ReviewStatus.COMPLETED)
+                for r in story.reviews
+            ):
+                picked += 1
+            else:
+                waiting += 1
+        progress.append(
+            {
+                "sprint": s.name,
+                "completed": done,
+                "in_review": picked,
+                "not_started": waiting,
+                "total": len(s_stories),
+            }
+        )
+
     return {
         "trend": trend,
         "heatmap": heatmap,
         "working_days": sorted(working),
         "bottlenecks": bottlenecks,
         "current": await recap_svc.team_stats(sprint),
+        "by_repo": by_repo,
+        "review_states": states,
+        "breached_now": breached_now,
+        "story_states": story_states,
+        "progress": progress,
+        "totals": {
+            "stories": len(stories),
+            "open_prs": sum(r["open"] for r in by_repo),
+            "merged_prs": sum(r["merged"] for r in by_repo),
+            "repos": len(by_repo),
+            "reviews_outstanding": states["pending"] + states["active"] + states["escalated"],
+        },
     }
 
 

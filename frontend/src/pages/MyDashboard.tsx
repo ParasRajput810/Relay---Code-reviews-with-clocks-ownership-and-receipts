@@ -24,7 +24,9 @@ export default function MyDashboard() {
   const complete = useCompleteReview();
   const rescue = useRescueReview();
 
-  const open = (reviews.data ?? []).filter((r) => r.status !== 'completed');
+  const all = (reviews.data ?? []).filter((r) => r.status !== 'completed');
+  const open = all.filter((r) => r.status !== 'pending');
+  const waiting = all.filter((r) => r.status === 'pending');
   const s = stats.data;
 
   return (
@@ -36,8 +38,12 @@ export default function MyDashboard() {
           </h1>
           <p className="page-sub">
             {open.length === 0
-              ? 'Nothing is waiting on you.'
-              : `${open.length} review${open.length === 1 ? '' : 's'} waiting, most urgent first.`}
+              ? waiting.length
+                ? `No clocks running. ${waiting.length} review${
+                    waiting.length === 1 ? '' : 's'
+                  } assigned to you but not started yet.`
+                : 'Nothing is waiting on you.'
+              : `${open.length} review${open.length === 1 ? '' : 's'} on the clock, most urgent first.`}
           </p>
         </div>
         {s?.points_to_next_rank != null && s.rank && s.rank > 1 && (
@@ -88,7 +94,7 @@ export default function MyDashboard() {
         {reviews.isLoading && <Loading rows={2} height={110} />}
         {reviews.isError && <ErrorNote message="Could not load your reviews." />}
 
-        {!reviews.isLoading && open.length === 0 && (
+        {!reviews.isLoading && open.length === 0 && waiting.length === 0 && (
           <EmptyState
             title="You are all caught up"
             body="No reviews are assigned to you. When a pull request needs eyes, it will land here with its clock already running."
@@ -155,6 +161,56 @@ export default function MyDashboard() {
           })}
         </div>
       </section>
+
+      {waiting.length > 0 && (
+        <section className="section">
+          <div className="section-head">
+            <h2 className="section-title">Assigned, not started</h2>
+            <span style={{ fontSize: 12, color: 'var(--ink-4)' }}>
+              Yours in Jira — the clock has not begun
+            </span>
+          </div>
+          <div className="grid-cards">
+            {waiting.map((r) => (
+              <div className="queue-item" key={r.id} style={{ opacity: 0.9 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div className="queue-key">
+                    {r.story?.jira_key} · PR Review {r.slot}
+                  </div>
+                  <div className="queue-title">
+                    <Link to={`/stories/${r.story?.id}`}>{r.story?.summary}</Link>
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 12,
+                      color: 'var(--paused)',
+                      marginTop: 8,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    {r.waiting_reason}
+                  </div>
+                </div>
+                <div>
+                  <PointsChip points={r.potential_points} variant="potential" />
+                </div>
+                <div className="queue-actions">
+                  {r.story?.jira_url && (
+                    <a
+                      className="btn btn-quiet"
+                      href={r.story.jira_url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Open in Jira
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {(rescues.data?.length ?? 0) > 0 && (
         <section className="section">

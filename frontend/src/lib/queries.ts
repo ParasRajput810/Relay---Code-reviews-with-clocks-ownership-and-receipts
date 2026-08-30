@@ -2,6 +2,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
 import type {
   ActivityEvent,
+  HandoverCandidate,
+  HandoverResult,
+  MyStory,
+  MyWork,
   AdminUser,
   BitbucketMember,
   Flag,
@@ -16,10 +20,9 @@ import type {
   StoryDetail,
 } from './types';
 
-// Clocks tick, so most reads refetch on a short interval. 30s is frequent
-// enough that a countdown never drifts noticeably from the server, and rare
-// enough not to hammer the API with a board open on a wall screen.
-const LIVE = { refetchInterval: 30_000, staleTime: 15_000 };
+const LIVE = { refetchInterval: 120_000, staleTime: 60_000 };
+
+const ON_DEMAND = { staleTime: 5 * 60_000 };
 
 export const useSession = () =>
   useQuery({
@@ -83,14 +86,14 @@ export const useStory = (id: string) =>
   useQuery({
     queryKey: ['story', String(id)],
     queryFn: () => api.get<StoryDetail>(`/stories/${id}`),
-    ...LIVE,
+    ...ON_DEMAND,
   });
 
 export const useRescues = () =>
   useQuery({
     queryKey: ['rescues'],
     queryFn: () => api.get<Review[]>('/reviews/available/rescues'),
-    ...LIVE,
+    ...ON_DEMAND,
   });
 
 export const useRecap = (sprintId?: string) =>
@@ -116,7 +119,7 @@ export const useEscalations = () =>
   useQuery({
     queryKey: ['admin', 'escalations'],
     queryFn: () => api.get<Review[]>('/admin/escalations'),
-    ...LIVE,
+    ...ON_DEMAND,
   });
 
 export const useAnalytics = () =>
@@ -124,11 +127,52 @@ export const useAnalytics = () =>
     queryKey: ['admin', 'analytics'],
     queryFn: () =>
       api.get<{
-        trend: { sprint: string; median_review_hours: number | null; sla_hit_rate: number; reviews_completed: number }[];
+        trend: {
+          sprint: string;
+          median_review_hours: number | null;
+          sla_hit_rate: number;
+          reviews_completed: number;
+        }[];
         heatmap: Record<string, number>;
         working_days: number[];
-        bottlenecks: { user: { display_name: string }; reviews_completed: number; sla_hit_rate: number }[];
-        current: { reviews_completed: number; median_review_hours: number | null; sla_hit_rate: number; breaches: number; rescues: number };
+        bottlenecks: {
+          user: { display_name: string };
+          reviews_completed: number;
+          sla_hit_rate: number;
+        }[];
+        current: {
+          reviews_completed: number;
+          median_review_hours: number | null;
+          sla_hit_rate: number;
+          breaches: number;
+          rescues: number;
+        };
+        by_repo: {
+          repo: string;
+          open: number;
+          merged: number;
+          stories: number;
+          lines: number;
+          reviews_outstanding: number;
+          reviews_done: number;
+        }[];
+        review_states: Record<string, number>;
+        breached_now: number;
+        story_states: Record<string, number>;
+        progress: {
+          sprint: string;
+          completed: number;
+          in_review: number;
+          not_started: number;
+          total: number;
+        }[];
+        totals: {
+          stories: number;
+          open_prs: number;
+          merged_prs: number;
+          repos: number;
+          reviews_outstanding: number;
+        };
       }>('/admin/analytics'),
   });
 
@@ -373,7 +417,7 @@ export const useEscalated = () =>
   useQuery({
     queryKey: ['reviews', 'escalated'],
     queryFn: () => api.get<Review[]>('/reviews/escalated'),
-    ...LIVE,
+    ...ON_DEMAND,
   });
 
 export function useFlagReview() {
@@ -400,3 +444,46 @@ export function useEscalateReview() {
     onSuccess: () => qc.invalidateQueries(),
   });
 }
+
+export const useMyStories = () =>
+  useQuery({
+    queryKey: ['stories', 'mine'],
+    queryFn: () => api.get<MyStory[]>('/reviews/my-stories'),
+    ...LIVE,
+  });
+
+export const useHandoverCandidates = (reviewId: string | null) =>
+  useQuery({
+    queryKey: ['handover', reviewId],
+    queryFn: () =>
+      api.get<HandoverCandidate[]>(`/reviews/${reviewId}/handover/candidates`),
+    enabled: !!reviewId,
+  });
+
+export function useHandover() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      assignee_id,
+      reason,
+    }: {
+      id: string;
+      assignee_id?: string;
+      reason?: string;
+    }) =>
+      api.post<HandoverResult>(`/reviews/${id}/handover`, {
+        assignee_id: assignee_id ?? null,
+        reason: reason ?? '',
+      }),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+}
+
+
+export const useMyWork = () =>
+  useQuery({
+    queryKey: ['work', 'mine'],
+    queryFn: () => api.get<MyWork>('/reviews/my-work'),
+    ...LIVE,
+  });

@@ -5,6 +5,8 @@ services:
   backend:
     build:
       target: dev
+    environment:
+      PUBLIC_URL: http://localhost:5173
     volumes:
       - ./backend:/app
     ports: ["8000:8000"]
@@ -13,6 +15,9 @@ services:
   frontend:
     build:
       target: dev
+    environment:
+      VITE_API_TARGET: http://backend:8000
+      PUBLIC_URL: http://localhost:5173
     volumes:
       - ./frontend:/app
       - /app/node_modules

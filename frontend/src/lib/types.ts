@@ -73,6 +73,7 @@ export interface Review {
   receipt: ScoreReceipt | null;
   escalation_note: string | null;
   escalated_at: string | null;
+  waiting_reason: string | null;
   escalated_by?: UserBrief | null;
   story?: Story;
 }
@@ -125,6 +126,66 @@ export interface TimelineEntry {
   detail: string;
   user?: UserBrief | null;
   slot?: number;
+}
+
+export interface BlockingReview {
+  id: string;
+  slot: number;
+  status: ReviewStatus;
+  reviewer: UserBrief | null;
+  sla: Sla | null;
+  waiting_reason: string | null;
+  breached: boolean;
+  hop_count: number;
+  breach_count: number;
+  can_reassign: boolean;
+}
+
+export interface SubTaskRef {
+  key: string;
+  summary: string;
+  done?: boolean;
+  status?: string;
+}
+
+export interface WorkStory extends Story {
+  reason: string;
+  jira_status: string;
+  my_tasks: SubTaskRef[];
+  outstanding_work: SubTaskRef[];
+}
+
+export interface MyWork {
+  sprint: Sprint | null;
+  needs_pr: WorkStory[];
+  in_progress: WorkStory[];
+}
+
+export interface MyStory extends Story {
+  blocking_review?: BlockingReview;
+}
+
+export interface HandoverCandidate {
+  id: string;
+  display_name: string;
+  avatar_url: string | null;
+  open_reviews: number;
+  max_concurrent: number;
+  eligible: boolean;
+  blocked_because: string | null;
+}
+
+export interface HandoverResult {
+  action: string;
+  from: string | null;
+  to: string;
+  reason: string;
+  writeback: {
+    jira_updated: boolean;
+    jira_commented: boolean;
+    bitbucket_updated: boolean;
+    notes: string[];
+  };
 }
 
 export interface StoryDetail extends Story {

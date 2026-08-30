@@ -262,6 +262,17 @@ class Review(BaseModel):
         }
 
 
+class SubTask(BaseModel):
+
+    key: str
+    summary: str
+    kind: str = "work"
+    status: str = ""
+    done: bool = False
+    assignee_id: PydanticObjectId | None = None
+    slot: int | None = None
+
+
 class PullRequest(BaseModel):
     """One pull request. A story can have several, across different repos."""
 
@@ -311,6 +322,11 @@ class Story(Document):
 
     implementation_done_at: datetime | None = None
 
+    subtasks: list[SubTask] = Field(default_factory=list)
+    jira_status: str = ""
+    ready_reason: str = ""
+    ready_signal: str = ""
+
     # A story can span repos - backend and frontend changes for one ticket
     # are two pull requests, and the review covers both. Size and depth are
     # summed across all of them so the score reflects the real work.
@@ -350,6 +366,26 @@ class Story(Document):
     def primary_pr(self) -> PullRequest | None:
         """Largest PR, used where a single link has to be shown."""
         return max(self.prs, key=lambda p: p.lines_changed, default=None)
+
+    @property
+    def work_subtasks(self) -> list[SubTask]:
+        return [t for t in self.subtasks if t.kind == "work"]
+
+    @property
+    def outstanding_work(self) -> list[SubTask]:
+        return [t for t in self.work_subtasks if not t.done]
+
+    @property
+    def ready_for_review(self) -> bool:
+        """Whether the review window should be open.
+
+        Derived at import time and stored, so the board and the engine always
+        agree about a story rather than each deciding for itself.
+        """
+        return bool(self.ready_signal) and self.ready_signal not in (
+            "work_outstanding",
+            "no_review_task",
+        )
 
     def pr_for(self, repo: str, pr_id: str) -> PullRequest | None:
         return next(

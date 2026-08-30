@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 import httpx
 
 from app.core.config import settings
+from app.core.ratelimit import JIRA as JIRA_BUDGET
 from app.core.security import decrypt, encrypt
 from app.integrations import atlassian
 from app.models.entities import User
@@ -44,6 +45,7 @@ class JiraClient:
         }
 
     async def _call(self, method: str, url: str, **kw):
+        await JIRA_BUDGET.take()
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.request(method, url, headers=self._headers, **kw)
         if resp.status_code in (401, 403):

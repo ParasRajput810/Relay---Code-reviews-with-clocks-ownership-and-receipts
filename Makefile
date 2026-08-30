@@ -17,6 +17,8 @@ endif
 FILES := -f docker-compose.yml
 ifeq ($(ENV),dev)
 FILES += -f docker-compose.dev.yml
+else
+FILES += -f docker-compose.prod.yml
 endif
 COMPOSE := docker compose $(FILES) --project-name relay
 
@@ -35,7 +37,7 @@ help: ## Show this help
 	@echo ""
 
 .PHONY: up
-up: env ## Build and start everything
+up: env preflight ## Build and start everything
 	$(COMPOSE) up -d --build --remove-orphans
 	@$(MAKE) --no-print-directory wait
 	@echo ""
@@ -43,7 +45,8 @@ ifeq ($(ENV),dev)
 	@echo -e "  $(GRN)Relay$(RST)     http://localhost:5173"
 	@echo -e "  $(GRN)API docs$(RST)  http://localhost:8000/docs"
 else
-	@echo -e "  $(GRN)Relay$(RST)     http://localhost:$${PORT:-8080}"
+	@echo -e "  $(GRN)Relay$(RST)     $$(grep '^PUBLIC_URL=' .env | cut -d= -f2-)"
+	@echo -e "  $(DIM)Routed by Traefik. No port is published.$(RST)"
 endif
 	@echo -e "  $(DIM)Sign in with Atlassian, then open Admin -> Jira to import a sprint.$(RST)"
 	@echo ""
@@ -118,6 +121,45 @@ shell: ## Shell into the backend
 .PHONY: secret
 secret: ## Print a fresh SECRET_KEY
 	@openssl rand -hex 32
+
+.PHONY: deploy
+deploy: ## Pull, rebuild and restart in place (prod)
+	git pull --ff-only
+	$(MAKE) up ENV=prod
+	@echo -e "  $(GRN)Deployed$(RST)"
+
+.PHONY: traefik-network
+traefik-network: ## Show which network Traefik is on
+	@echo "Traefik is attached to:"
+	@docker inspect traefik --format '{{range $$k,$$v := .NetworkSettings.Networks}}  {{$$k}}{{"\n"}}{{end}}' 2>/dev/null \
+	  || echo "  (no container named 'traefik' — check: docker ps)"
+
+.PHONY: preflight
+preflight: ## Check the deployment will actually work
+ifeq ($(ENV),prod)
+	@fail=0; \
+	url=$$(grep '^PUBLIC_URL=' .env | cut -d= -f2-); \
+	host=$$(grep '^RELAY_HOST=' .env | cut -d= -f2-); \
+	net=$$(grep '^TRAEFIK_NETWORK=' .env | cut -d= -f2-); \
+	net=$${net:-traefik}; \
+	case "$$url" in \
+	  https://*) ;; \
+	  *) echo -e "  $(YLW)PUBLIC_URL must be an https:// address$(RST) — got '$$url'"; fail=1;; \
+	esac; \
+	case "$$url" in \
+	  *localhost*) echo -e "  $(YLW)PUBLIC_URL still points at localhost$(RST)"; fail=1;; \
+	esac; \
+	test -n "$$host" || { echo -e "  $(YLW)RELAY_HOST is not set$(RST) — Traefik has no hostname to route"; fail=1; }; \
+	grep -q '^SECRET_KEY=.\{32,\}' .env || { echo -e "  $(YLW)SECRET_KEY is missing or too short$(RST) — run: make secret"; fail=1; }; \
+	grep -q '^ATLASSIAN_CLIENT_ID=.\+' .env || { echo -e "  $(YLW)ATLASSIAN_CLIENT_ID is empty$(RST)"; fail=1; }; \
+	grep -q '<.*>' .env && { echo -e "  $(YLW).env still contains a <placeholder>$(RST)"; fail=1; }; \
+	docker network inspect "$$net" >/dev/null 2>&1 || { \
+	  echo -e "  $(YLW)Docker network '$$net' does not exist$(RST)"; \
+	  echo -e "  $(DIM)Traefik's network is one of:$(RST) $$(docker network ls --format '{{.Name}}' | tr '\n' ' ')"; \
+	  fail=1; }; \
+	test $$fail -eq 0 || { echo ""; echo -e "  $(YLW)Fix the above, then run again.$(RST)"; exit 1; }; \
+	echo -e "  $(GRN)Preflight passed$(RST)  host=$$host network=$$net"
+endif
 
 .PHONY: env
 env:

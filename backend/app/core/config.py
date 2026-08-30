@@ -1,13 +1,3 @@
-"""Settings.
-
-Deliberately small. Anything that is a policy decision rather than a secret
-lives in code or in per-sprint settings you edit from the admin UI - an env
-file with forty knobs is forty things to get wrong.
-
-Everything here is either a credential, an address, or the one flag that
-decides whether Relay writes to Jira.
-"""
-
 from __future__ import annotations
 
 from functools import lru_cache
@@ -20,9 +10,6 @@ class Settings(BaseSettings):
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
 
-    # --- Where Relay is reachable -----------------------------------------
-    # Everything else (frontend URL, OAuth callback, CORS) is derived from
-    # this, so there is exactly one address to change when you deploy.
     PUBLIC_URL: str = "http://localhost:8080"
 
     # --- Datastore --------------------------------------------------------
@@ -37,23 +24,13 @@ class Settings(BaseSettings):
 
     BITBUCKET_WORKSPACE: str = ""
 
-    # Bitbucket OAuth consumer, registered once on the workspace. Each member
-    # then authorises individually, so Relay reads pull requests as them
-    # rather than through one person's shared credential.
-    #   Workspace settings -> OAuth consumers -> Add consumer
-    #   Callback URL: <PUBLIC_URL>/api/v1/auth/bitbucket/callback
-    #   Permissions: Repositories Read, Pull requests Read
     BITBUCKET_CLIENT_ID: str = ""
     BITBUCKET_CLIENT_SECRET: str = ""
 
     TEAMS_WEBHOOK_URL: str = ""
 
-    # --- The one behavioural switch ---------------------------------------
-    # Off by default so you can point Relay at a real board and watch it work
-    # before it is allowed to change anything in Jira.
     JIRA_WRITEBACK: bool = False
 
-    # --- Derived ----------------------------------------------------------
     APP_NAME: str = "Relay"
     API_PREFIX: str = "/api/v1"
 
@@ -63,8 +40,6 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> list[str]:
-        # The SPA is served same-origin behind nginx, so this only matters for
-        # a separate Vite dev server.
         return list({self.PUBLIC_URL, "http://localhost:5173", "http://localhost:8080"})
 
     @property
@@ -73,33 +48,15 @@ class Settings(BaseSettings):
 
     @property
     def atlassian_scopes(self) -> str:
-        """Scopes Relay asks Atlassian for - granular only, never mixed.
-
-        Atlassian evaluates a token against one scope family. Asking for
-        classic (`read:jira-work`) alongside granular
-        (`read:board-scope:jira-software`) makes board and sprint calls fail
-        with "Unauthorized; scope does not match" even though both appear on
-        the token. So this list is granular throughout.
-
-        Grouped by what Relay actually calls:
-          boards and sprints  -> /rest/agile/1.0/*
-          issues and subtasks -> /rest/api/3/issue/*
-          write-back          -> assignee and comment on a sub-task
-        """
         return " ".join(
             [
-                # Identity and refresh
                 "read:me",
                 "offline_access",
-                # Jira Software - boards and sprints.
-                # Listing a sprint's issues also needs read:jql:jira, because
-                # that endpoint accepts a jql parameter even when unused.
                 "read:board-scope:jira-software",
                 "read:sprint:jira-software",
                 "read:issue-details:jira",
                 "read:jql:jira",
                 "read:epic:jira-software",
-                # Jira platform - issues, sub-tasks, projects, users
                 "read:issue:jira",
                 "read:issue-meta:jira",
                 "read:issue-status:jira",
@@ -111,7 +68,6 @@ class Settings(BaseSettings):
                 "read:status:jira",
                 "read:application-role:jira",
                 "read:group:jira",
-                # Write-back: reassign a sub-task and explain why
                 "write:issue:jira",
                 "write:comment:jira",
                 "read:comment:jira",
@@ -157,13 +113,13 @@ def get_settings() -> Settings:
 
 settings = get_settings()
 
-# Policy defaults. These are starting values for a new sprint; each sprint
-# owns its own copy and admins change them in the UI, not here.
+
 DEFAULT_SLA_HOURS = 24
 DEFAULT_MAX_HOPS = 2
 DEFAULT_MAX_CONCURRENT = 3
 DEFAULT_WORKING_DAYS = [0, 1, 2, 3, 4]
 SLA_TICK_SECONDS = 60
-JIRA_POLL_SECONDS = 120
+
+JIRA_POLL_SECONDS = 600
 ACCESS_TTL_MINUTES = 60
 REFRESH_TTL_DAYS = 30

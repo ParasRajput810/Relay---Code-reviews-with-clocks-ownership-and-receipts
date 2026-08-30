@@ -7,6 +7,8 @@ import { api } from '../lib/api';
 // Everyone sees these.
 const NAV = [
   { to: '/', label: 'My reviews', end: true },
+  { to: '/my-work', label: 'My work' },
+  { to: '/my-stories', label: 'My stories' },
   { to: '/board', label: 'Sprint board' },
   { to: '/escalations', label: 'Escalations' },
   { to: '/activity', label: 'Activity' },

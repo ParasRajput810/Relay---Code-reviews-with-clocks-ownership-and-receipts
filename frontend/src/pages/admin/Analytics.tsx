@@ -1,7 +1,13 @@
 import {
+  Bar,
+  BarChart,
   CartesianGrid,
+  Cell,
+  Legend,
   Line,
   LineChart,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -12,6 +18,39 @@ import { Loading } from '../../components/Primitives';
 import { pct } from '../../lib/format';
 
 const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+const COLOURS: Record<string, string> = {
+  pending: 'var(--paused)',
+  active: 'var(--fresh)',
+  completed: 'var(--completed)',
+  escalated: 'var(--breached)',
+  open: 'var(--warning)',
+  merged: 'var(--completed)',
+  not_started: 'var(--ink-5)',
+  in_review: 'var(--warning)',
+};
+
+const LABELS: Record<string, string> = {
+  pending: 'Not started',
+  active: 'On the clock',
+  completed: 'Done',
+  escalated: 'Escalated',
+  not_started: 'Not picked up',
+  in_review: 'In review',
+};
+const label = (k: string) => LABELS[k] ?? k;
+
+const tooltipStyle = {
+  background: 'var(--surface)',
+  border: '1px solid var(--hairline-strong)',
+  borderRadius: 10,
+  fontSize: 12,
+};
+
+const axis = {
+  stroke: 'var(--ink-5)',
+  tick: { fontSize: 11, fontFamily: 'JetBrains Mono' },
+};
 
 export default function Analytics() {
   const { data, isLoading } = useAnalytics();
@@ -31,6 +70,37 @@ export default function Analytics() {
       </div>
 
       <div className="grid-stats">
+        <div className="card" style={{ padding: '16px 18px' }}>
+          <div className="eyebrow">Open pull requests</div>
+          <div className="mono" style={{ fontSize: 26, fontWeight: 700, color: 'var(--warning)' }}>
+            {data.totals.open_prs}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--ink-5)' }}>
+            across {data.totals.repos} repo{data.totals.repos === 1 ? '' : 's'}
+          </div>
+        </div>
+        <div className="card" style={{ padding: '16px 18px' }}>
+          <div className="eyebrow">Reviews outstanding</div>
+          <div className="mono" style={{ fontSize: 26, fontWeight: 700, color: 'var(--paused)' }}>
+            {data.totals.reviews_outstanding}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--ink-5)' }}>
+            of {data.totals.stories} stories
+          </div>
+        </div>
+        <div className="card" style={{ padding: '16px 18px' }}>
+          <div className="eyebrow">Past their window</div>
+          <div
+            className="mono"
+            style={{
+              fontSize: 26,
+              fontWeight: 700,
+              color: data.breached_now ? 'var(--breached)' : 'var(--ink)',
+            }}
+          >
+            {data.breached_now}
+          </div>
+        </div>
         <div className="card" style={{ padding: '16px 18px' }}>
           <div className="eyebrow">Median review time</div>
           <div className="mono" style={{ fontSize: 26, fontWeight: 700 }}>
@@ -92,6 +162,154 @@ export default function Analytics() {
                 dot={{ r: 3 }}
               />
             </LineChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="section-head">
+          <h2 className="section-title">Pull requests by repository</h2>
+          <span style={{ fontSize: 12, color: 'var(--ink-4)' }}>
+            Sorted by outstanding reviews — the top row is where the sprint is stuck
+          </span>
+        </div>
+        <div className="card" style={{ padding: 20, height: 300 }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={data.by_repo} layout="vertical" margin={{ left: 20 }}>
+              <CartesianGrid stroke="var(--hairline)" strokeDasharray="3 3" />
+              <XAxis type="number" allowDecimals={false} {...axis} />
+              <YAxis dataKey="repo" type="category" width={120} {...axis} />
+              <Tooltip contentStyle={tooltipStyle} cursor={{ fill: 'var(--surface-2)' }} />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Bar dataKey="open" name="Open PRs" stackId="pr" fill={COLOURS.open} />
+              <Bar dataKey="merged" name="Merged" stackId="pr" fill={COLOURS.merged} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="section-head">
+          <h2 className="section-title">Reviews outstanding by repository</h2>
+        </div>
+        <div className="card" style={{ padding: 20, height: 280 }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={data.by_repo}>
+              <CartesianGrid stroke="var(--hairline)" strokeDasharray="3 3" />
+              <XAxis dataKey="repo" {...axis} />
+              <YAxis allowDecimals={false} {...axis} />
+              <Tooltip contentStyle={tooltipStyle} cursor={{ fill: 'var(--surface-2)' }} />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Bar
+                dataKey="reviews_outstanding"
+                name="Waiting"
+                fill={COLOURS.pending}
+                radius={[4, 4, 0, 0]}
+              />
+              <Bar
+                dataKey="reviews_done"
+                name="Completed"
+                fill={COLOURS.completed}
+                radius={[4, 4, 0, 0]}
+              />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      <div className="grid-2" style={{ marginTop: 32 }}>
+        <div>
+          <div className="section-head">
+            <h2 className="section-title">Every review, right now</h2>
+          </div>
+          <div className="card" style={{ padding: 20, height: 280 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={Object.entries(data.review_states)
+                    .filter(([, n]) => n > 0)
+                    .map(([name, value]) => ({ name, value }))}
+                  dataKey="value"
+                  nameKey="name"
+                  innerRadius={55}
+                  outerRadius={95}
+                  paddingAngle={3}
+                >
+                  {Object.entries(data.review_states)
+                    .filter(([, n]) => n > 0)
+                    .map(([name]) => (
+                      <Cell key={name} fill={COLOURS[name]} stroke="var(--surface)" />
+                    ))}
+                </Pie>
+                <Tooltip
+                  contentStyle={tooltipStyle}
+                  formatter={(v: number, n: string) => [v, label(n)]}
+                />
+                <Legend wrapperStyle={{ fontSize: 11 }} formatter={label} />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div>
+          <div className="section-head">
+            <h2 className="section-title">Stories in this sprint</h2>
+          </div>
+          <div className="card" style={{ padding: 20, height: 280 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={Object.entries(data.story_states)
+                    .filter(([, n]) => n > 0)
+                    .map(([name, value]) => ({ name, value }))}
+                  dataKey="value"
+                  nameKey="name"
+                  innerRadius={55}
+                  outerRadius={95}
+                  paddingAngle={3}
+                >
+                  {Object.entries(data.story_states)
+                    .filter(([, n]) => n > 0)
+                    .map(([name]) => (
+                      <Cell key={name} fill={COLOURS[name]} stroke="var(--surface)" />
+                    ))}
+                </Pie>
+                <Tooltip
+                  contentStyle={tooltipStyle}
+                  formatter={(v: number, n: string) => [v, label(n)]}
+                />
+                <Legend wrapperStyle={{ fontSize: 11 }} formatter={label} />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      </div>
+
+      <section className="section">
+        <div className="section-head">
+          <h2 className="section-title">Story progress across sprints</h2>
+          <span style={{ fontSize: 12, color: 'var(--ink-4)' }}>
+            A growing grey band means work is being committed but not reviewed
+          </span>
+        </div>
+        <div className="card" style={{ padding: 20, height: 300 }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={data.progress}>
+              <CartesianGrid stroke="var(--hairline)" strokeDasharray="3 3" />
+              <XAxis dataKey="sprint" {...axis} />
+              <YAxis allowDecimals={false} {...axis} />
+              <Tooltip contentStyle={tooltipStyle} cursor={{ fill: 'var(--surface-2)' }} />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Bar dataKey="completed" name="Reviewed" stackId="s" fill={COLOURS.completed} />
+              <Bar dataKey="in_review" name="In review" stackId="s" fill={COLOURS.in_review} />
+              <Bar
+                dataKey="not_started"
+                name="Not picked up"
+                stackId="s"
+                fill={COLOURS.not_started}
+                radius={[4, 4, 0, 0]}
+              />
+            </BarChart>
           </ResponsiveContainer>
         </div>
       </section>

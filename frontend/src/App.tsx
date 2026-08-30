@@ -3,6 +3,8 @@ import { Shell } from './components/Shell';
 import { useSession } from './lib/queries';
 import Login from './pages/Login';
 import MyDashboard from './pages/MyDashboard';
+import MyStories from './pages/MyStories';
+import MyWork from './pages/MyWork';
 import Leaderboard from './pages/Leaderboard';
 import SprintBoard from './pages/SprintBoard';
 import StoryDetail from './pages/StoryDetail';
@@ -46,6 +48,8 @@ export default function App() {
       <Routes>
         {/* Everyone */}
         <Route path="/" element={<MyDashboard />} />
+        <Route path="/my-work" element={<MyWork />} />
+        <Route path="/my-stories" element={<MyStories />} />
         <Route path="/board" element={<SprintBoard />} />
         <Route path="/activity" element={<Activity />} />
         <Route path="/stories/:id" element={<StoryDetail />} />
