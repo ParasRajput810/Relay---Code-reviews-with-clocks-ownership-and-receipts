@@ -4,6 +4,8 @@ services:
     volumes:
       - mongodata:/data/db
       - ./backups:/backups
+    healthcheck:
+      disable: true
     deploy:
       resources:
         limits: {cpus: "1.0", memory: 1G}
@@ -17,25 +19,25 @@ services:
     environment:
       MONGO_URL: mongodb://mongo:27017
     depends_on:
-      mongo: {condition: service_healthy}
+      - mongo
+    healthcheck:
+      disable: true
     expose: ["8000"]
-    deploy:
-      resources:
-        limits: {cpus: "1.0", memory: 768M}
     restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend
       target: prod
-    depends_on: [backend]
+    depends_on:
+      - backend
     networks:
-      - default    
-      - traefik       
+      - default
+      - traefik
+    healthcheck:
+      disable: true
     expose: ["80"]
     restart: unless-stopped
-    deploy:
-      resources:
-        limits: {cpus: "0.5", memory: 256M}
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=${TRAEFIK_NETWORK:-traefik}"
