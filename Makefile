@@ -157,6 +157,21 @@ ifeq ($(ENV),prod)
 	  echo -e "  $(YLW)Docker network '$$net' does not exist$(RST)"; \
 	  echo -e "  $(DIM)Traefik's network is one of:$(RST) $$(docker network ls --format '{{.Name}}' | tr '\n' ' ')"; \
 	  fail=1; }; \
+	res=$$(grep '^TRAEFIK_CERT_RESOLVER=' .env | cut -d= -f2-); \
+	test -n "$$res" || { echo -e "  $(YLW)TRAEFIK_CERT_RESOLVER is not set$(RST)"; fail=1; }; \
+	tcmd=$$(docker inspect traefik --format '{{join .Config.Cmd " "}}' 2>/dev/null); \
+	if [ -n "$$tcmd" ] && [ -n "$$res" ]; then \
+	  echo "$$tcmd" | grep -q "certificatesresolvers\.$$res\." || { \
+	    echo -e "  $(YLW)Traefik has no cert resolver named '$$res'$(RST)"; \
+	    echo -e "  $(DIM)It defines:$(RST) $$(echo "$$tcmd" | tr " " "\n" | sed -n 's/.*certificatesresolvers\.\([^.]*\)\..*/\1/p' | sort -u | tr "\n" " ")"; \
+	    echo -e "  $(DIM)A router pointing at a missing resolver is dropped silently — it looks like a 404.$(RST)"; \
+	    fail=1; }; \
+	  ep=$$(grep '^TRAEFIK_HTTPS_ENTRYPOINT=' .env | cut -d= -f2-); ep=$${ep:-websecure}; \
+	  echo "$$tcmd" | grep -q "entrypoints\.$$ep\.address" || { \
+	    echo -e "  $(YLW)Traefik has no entrypoint named '$$ep'$(RST)"; \
+	    echo -e "  $(DIM)It defines:$(RST) $$(echo "$$tcmd" | tr " " "\n" | sed -n 's/.*entrypoints\.\([^.]*\)\.address.*/\1/p' | sort -u | tr "\n" " ")"; \
+	    fail=1; }; \
+	fi; \
 	test $$fail -eq 0 || { echo ""; echo -e "  $(YLW)Fix the above, then run again.$(RST)"; exit 1; }; \
 	echo -e "  $(GRN)Preflight passed$(RST)  host=$$host network=$$net"
 endif

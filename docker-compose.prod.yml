@@ -40,8 +40,8 @@ services:
       target: prod
     depends_on: [backend]
     networks:
-      - default        
-      - traefik        
+      - default    
+      - traefik       
     expose: ["80"]
     restart: unless-stopped
     deploy:
@@ -50,18 +50,11 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=${TRAEFIK_NETWORK:-traefik}"
-
-      # HTTPS
       - "traefik.http.routers.relay.rule=Host(`${RELAY_HOST}`)"
       - "traefik.http.routers.relay.entrypoints=${TRAEFIK_HTTPS_ENTRYPOINT:-websecure}"
       - "traefik.http.routers.relay.tls=true"
-      - "traefik.http.routers.relay.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-letsencrypt}"
+      - "traefik.http.routers.relay.tls.certresolver=${TRAEFIK_CERT_RESOLVER:?set TRAEFIK_CERT_RESOLVER in .env}"
       - "traefik.http.services.relay.loadbalancer.server.port=80"
-      - "traefik.http.routers.relay-insecure.rule=Host(`${RELAY_HOST}`)"
-      - "traefik.http.routers.relay-insecure.entrypoints=${TRAEFIK_HTTP_ENTRYPOINT:-web}"
-      - "traefik.http.routers.relay-insecure.middlewares=relay-https"
-      - "traefik.http.middlewares.relay-https.redirectscheme.scheme=https"
-      - "traefik.http.middlewares.relay-https.redirectscheme.permanent=true"
 
 networks:
   traefik:
