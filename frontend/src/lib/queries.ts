@@ -494,9 +494,13 @@ export const useTeamsStatus = () =>
   useQuery({
     queryKey: ['teams', 'status'],
     queryFn: () =>
-      api.get<{ configured: boolean; sprint: string | null; hint: string }>(
-        '/admin/teams',
-      ),
+      api.get<{
+        configured: boolean;
+        sprint: string | null;
+        hint: string;
+        sprints_configured?: number;
+        sprints_total?: number;
+      }>('/admin/teams'),
   });
 
 export function useSetTeamsWebhook() {

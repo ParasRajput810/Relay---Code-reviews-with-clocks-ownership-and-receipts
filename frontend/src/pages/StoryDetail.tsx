@@ -23,7 +23,7 @@ export default function StoryDetail() {
   if (isLoading || !story) return <Loading rows={3} height={140} />;
 
   const live = story.reviews.find((r) => r.status === 'active' || r.status === 'escalated');
-  const isAdmin = !!me?.is_admin;
+  const isAdmin = me?.role === 'admin';
 
   const escalate = async (slot?: number) => {
     const note = window.prompt(

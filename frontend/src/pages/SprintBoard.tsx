@@ -12,7 +12,7 @@ export default function SprintBoard() {
   const [escalatingId, setEscalatingId] = useState<string | null>(null);
   const stories = data?.stories ?? [];
   const blocked = stories.filter((s) => s.blocked_on_review).length;
-  const isAdmin = !!me?.is_admin;
+  const isAdmin = me?.role === 'admin';
 
   const escalate = async (storyId: string) => {
     const note = window.prompt('Why are you escalating this story?');
