@@ -363,7 +363,6 @@ async def escalate(
 async def handle_breach(
     story: Story, review: Review, sprint: Sprint | None, now: datetime | None = None
 ) -> Result:
-    """The window closed. Move it on, or escalate if out of hops."""
     now = now or clock.utcnow()
     cal = calendar_for(sprint)
     previous = review.assignee_id
@@ -376,21 +375,12 @@ async def handle_breach(
             open_row.assigned_at, now, cal
         )
 
-    if sprint is None:
-        return await escalate(story, review, "Story has no sprint")
 
-    decision = picker.select_reviewer(
-        await candidates_for(sprint),
-        picker.Context(
-            author_id=story.author_id,
-            previous_holder_ids=review.held_by,
-            breached_holder_ids=review.breached_by,
-            hop_count=review.hop_count,
-            max_hops=sprint.max_hops,
-        ),
-    )
+    review.status = ReviewStatus.ESCALATED
+    review.escalated_at = now
+    review.escalation_note = "SLA breached — awaiting manual reassignment"
+    await story.save()
 
-    # Breaches are recorded privately. Public surfaces celebrate only.
     await record(
         type=EventType.BREACHED,
         message=f"PR Review {review.slot} on {story.jira_key} passed its window",
@@ -401,40 +391,13 @@ async def handle_breach(
         is_public=False,
     )
 
-    if decision.escalate:
-        result = await escalate(story, review, decision.reason)
-        result.previous_assignee_id = previous
-        return result
-
-    review.hop_count += 1
-    review.assignee_id = decision.assignee_id
-    review.started_at = now
-    review.deadline_at = clock.deadline_for(now, review.sla_hours, cal)
-    review.status = ReviewStatus.ACTIVE
-    review.assignments.append(
-        Assignment(
-            user_id=decision.assignee_id, assigned_at=now, reason=decision.reason
-        )
-    )
-    await story.save()
-
-    await record(
-        type=EventType.REASSIGNED,
-        message=f"PR Review {review.slot} on {story.jira_key} moved to a new reviewer",
-        sprint_id=story.sprint_id,
-        subject_user_id=decision.assignee_id,
-        story_id=story.id,
-        slot=review.slot,
-        payload={"hop": review.hop_count},
-        is_public=False,
-    )
+    # Action for the notifier: post the reassignment request to the channel.
     return Result(
         story.id,
         review.slot,
-        "reassigned",
+        "breach_notify",
         previous_assignee_id=previous,
-        new_assignee_id=decision.assignee_id,
-        detail=decision.reason,
+        detail="SLA breached — reassignment requested in Teams",
     )
 
 

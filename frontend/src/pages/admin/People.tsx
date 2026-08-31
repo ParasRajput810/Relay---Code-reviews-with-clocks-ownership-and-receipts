@@ -19,7 +19,11 @@ function TeamsCard() {
   const status = useTeamsStatus();
   const test = useTeamsTest();
   const [msg, setMsg] = useState<string | null>(null);
+  // `configured` now means "at least one sprint has a webhook set", since
+  // webhooks are held per sprint rather than in a single global .env value.
   const configured = status.data?.configured;
+  const sprintsConfigured = status.data?.sprints_configured ?? 0;
+  const sprintsTotal = status.data?.sprints_total ?? 0;
 
   return (
     <div
@@ -43,8 +47,10 @@ function TeamsCard() {
       </div>
       <p style={{ fontSize: 12, color: 'var(--ink-4)', marginTop: 10, lineHeight: 1.6 }}>
         {configured
-          ? 'When a review is auto-assigned, the channel is notified. Send a test to confirm.'
-          : 'Add TEAMS_WEBHOOK_URL to .env and restart. In Teams: open the channel → More options → Workflows (or Connectors) → Incoming Webhook → copy the URL.'}
+          ? `Each sprint sends to its own channel. ${sprintsConfigured} of ${sprintsTotal} sprint${
+              sprintsTotal === 1 ? '' : 's'
+            } have a webhook set. When a review breaches its SLA, that sprint's channel is asked to reassign. Send a test to confirm.`
+          : 'No sprint has a Teams webhook yet. Set one per sprint under Sprint settings → Webhook. In Teams: open the channel → More options → Workflows (or Connectors) → Incoming Webhook → copy the URL, then paste it against the sprint.'}
       </p>
       {configured && (
         <div style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center' }}>

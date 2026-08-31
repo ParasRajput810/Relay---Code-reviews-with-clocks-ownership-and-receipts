@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { useStory, useFlagReview, useSession } from '../lib/queries';
+import { api } from '../lib/api';
 import { CountdownTimer } from '../components/CountdownTimer';
 import { ScoreReceipt } from '../components/ScoreReceipt';
 import { SlaTimeline } from '../components/SlaTimeline';
@@ -11,14 +13,40 @@ export default function StoryDetail() {
   const { data: story, isLoading } = useStory(id!);
   const { data: me } = useSession();
   const flagReview = useFlagReview();
+  const qc = useQueryClient();
 
   const [flagging, setFlagging] = useState<number | null>(null);
   const [message, setMessage] = useState('');
   const [reason, setReason] = useState('superficial');
+  const [escalating, setEscalating] = useState(false);
 
   if (isLoading || !story) return <Loading rows={3} height={140} />;
 
   const live = story.reviews.find((r) => r.status === 'active' || r.status === 'escalated');
+  const isAdmin = !!me?.is_admin;
+
+  const escalate = async (slot?: number) => {
+    const note = window.prompt(
+      slot
+        ? `Why are you escalating PR Review ${slot}?`
+        : 'Why are you escalating this story?',
+    );
+    if (!note || note.trim().length < 3) return;
+    setEscalating(true);
+    try {
+      await api.post(`/admin/stories/${story.id}/escalate`, {
+        note: note.trim(),
+        slot: slot ?? null,
+      });
+      qc.invalidateQueries({ queryKey: ['story', story.id] });
+      qc.invalidateQueries({ queryKey: ['escalations'] });
+      qc.invalidateQueries({ queryKey: ['board'] });
+    } catch (e: any) {
+      window.alert(e?.message || 'Could not escalate this story.');
+    } finally {
+      setEscalating(false);
+    }
+  };
 
   return (
     <>
@@ -136,6 +164,20 @@ export default function StoryDetail() {
                   <div style={{ marginTop: 14 }}>
                     <ScoreReceipt receipt={r.receipt} />
                   </div>
+                )}
+
+                {/* Admin can escalate any individual review from the board,
+                    reviewed or not. */}
+                {isAdmin && (
+                  <button
+                    className="btn btn-quiet"
+                    style={{ marginTop: 12 }}
+                    disabled={escalating}
+                    onClick={() => escalate(r.slot)}
+                    title="Escalate this review regardless of its state"
+                  >
+                    Escalate PR Review {r.slot}
+                  </button>
                 )}
 
                 {/* Anyone but the reviewer can raise a concern about a
@@ -350,6 +392,29 @@ export default function StoryDetail() {
               skipped automatically when a review is reassigned.
             </div>
           </div>
+
+          {/* Board-level escalation: works whether or not the story has been
+              marked reviewed. Escalates the first non-completed review, or the
+              first review if all are complete. */}
+          {isAdmin && (
+            <div
+              className="card"
+              style={{ padding: 18, marginTop: 16, display: 'grid', gap: 12 }}
+            >
+              <div className="eyebrow">Admin</div>
+              <button
+                className="btn btn-primary"
+                disabled={escalating}
+                onClick={() => escalate()}
+              >
+                {escalating ? 'Escalating…' : 'Escalate this story'}
+              </button>
+              <div style={{ fontSize: 11, color: 'var(--ink-5)', lineHeight: 1.6 }}>
+                Parks this story in the escalation queue regardless of its review
+                state — even if every review is already marked complete.
+              </div>
+            </div>
+          )}
         </aside>
       </div>
     </>

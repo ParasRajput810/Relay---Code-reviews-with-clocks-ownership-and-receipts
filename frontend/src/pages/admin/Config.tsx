@@ -3,6 +3,7 @@ import { useConfig, useUpdateConfig } from '../../lib/queries';
 import { api } from '../../lib/api';
 import { useQueryClient } from '@tanstack/react-query';
 import { Loading } from '../../components/Primitives';
+import { WebhookSettings } from '../../components/WebhookSettings';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const SLA_OPTIONS = [24, 48, 72];
@@ -178,6 +179,11 @@ export default function Config() {
             </label>
           ))}
         </div>
+      </div>
+
+      {/* Per-sprint Teams webhook. Targets the current board sprint; no .env fallback. */}
+      <div style={{ marginTop: 16 }}>
+        <WebhookSettings />
       </div>
     </>
   );

@@ -21,6 +21,10 @@ from app.services import notifier, presenter, scoring
 from app.services import recap as recap_svc
 from app.services import review_engine as engine
 from app.services import sla_clock as clock
+from app.core.security import decrypt, encrypt
+from app.services import notifier as notifier_svc
+from app.services import review_engine as engine
+
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
@@ -41,6 +45,8 @@ class HolidayIn(BaseModel):
 class MemberIn(BaseModel):
     user_id: str
 
+class WebhookIn(BaseModel):
+    teams_webhook: str | None = Field(default=None, max_length=1000)
 
 async def resolve(sprint_id: str | None, fallback: Sprint | None) -> Sprint:
     sprint = await Sprint.get(PydanticObjectId(sprint_id)) if sprint_id else fallback
@@ -408,3 +414,83 @@ async def close_sprint(sprint_id: str):
         )
         await notifier.announce_champion(sprint.name, champion["user"], champion["points"])
     return {"closed": sprint.name}
+
+@router.get("/webhook")
+async def get_webhook(
+    sprint_id: str | None = None, fallback: Sprint | None = Depends(active_sprint)
+):
+    sprint = await resolve(sprint_id, fallback)
+    raw = decrypt(sprint.teams_webhook) if sprint.teams_webhook else ""
+    # Never leak the full secret; show only enough to recognise it.
+    masked = (raw[:32] + "…" + raw[-6:]) if len(raw) > 45 else raw
+    return {"configured": bool(raw), "preview": masked}
+
+
+@router.patch("/webhook")
+async def set_webhook(
+    body: WebhookIn,
+    sprint_id: str | None = None,
+    fallback: Sprint | None = Depends(active_sprint),
+):
+    sprint = await resolve(sprint_id, fallback)
+    value = (body.teams_webhook or "").strip()
+    if not value:
+        sprint.teams_webhook = None
+        await sprint.save()
+        return {"configured": False}
+    from app.integrations import teams
+    ok, err = teams.validate_webhook(value)
+    if not ok:
+        raise HTTPException(status_code=400, detail=err)
+    sprint.teams_webhook = encrypt(value)
+    await sprint.save()
+    return {"configured": True}
+
+
+@router.post("/webhook/test")
+async def test_webhook(
+    body: WebhookIn,
+    sprint_id: str | None = None,
+    fallback: Sprint | None = Depends(active_sprint),
+):
+    """Send a test card. Uses the URL in the body if supplied, else the saved one."""
+    sprint = await resolve(sprint_id, fallback)
+    url = (body.teams_webhook or "").strip()
+    if not url and sprint.teams_webhook:
+        url = decrypt(sprint.teams_webhook)
+    if not url:
+        raise HTTPException(status_code=400, detail="No webhook to test — enter or save one first")
+    ok, err = await notifier_svc.test_webhook(url)
+    if not ok:
+        raise HTTPException(status_code=400, detail=f"Test delivery failed: {err}")
+    return {"sent": True}
+
+
+class BoardEscalateIn(BaseModel):
+    slot: int | None = None
+    note: str = Field(min_length=3, max_length=500)
+
+
+@router.post("/stories/{story_id}/escalate")
+async def escalate_story(
+    story_id: str, body: BoardEscalateIn, admin: User = Depends(require_admin)
+):
+    story = await Story.get(PydanticObjectId(story_id))
+    if story is None:
+        raise HTTPException(status_code=404, detail="No such story")
+
+    target = None
+    if body.slot is not None:
+        target = story.review(body.slot)
+    else:
+        target = next(
+            (r for r in sorted(story.reviews, key=lambda r: r.slot)
+             if r.status != ReviewStatus.COMPLETED),
+            None,
+        ) or (story.reviews[0] if story.reviews else None)
+
+    if target is None:
+        raise HTTPException(status_code=400, detail="This story has no reviews to escalate")
+
+    result = await engine.admin_escalate(story, target.slot, admin.id, body.note)
+    return {"action": result.action, "slot": target.slot, "note": body.note}

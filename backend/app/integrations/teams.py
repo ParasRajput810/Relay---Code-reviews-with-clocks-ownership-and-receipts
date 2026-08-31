@@ -1,14 +1,3 @@
-"""Microsoft Teams delivery.
-
-The tone rule from the spec is enforced here rather than left to whoever
-writes the next template: breach messages are **private** and factual,
-addressed only to the two people involved. Nothing that names someone who
-missed a window ever goes to a shared channel.
-
-`send_channel` refuses to send a template that is marked private, so the
-rule cannot be broken by accident later.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -16,9 +5,16 @@ from dataclasses import dataclass
 
 import httpx
 
-from app.core.config import settings
-
 log = logging.getLogger(__name__)
+
+# Hosts that identify a legitimate Teams-bound webhook. Classic Incoming Webhook
+# connectors use webhook.office.com; Workflows/Power Automate now issue URLs on
+# powerplatform.com (and older Logic Apps flows on logic.azure.com).
+TEAMS_WEBHOOK_HOSTS = (
+    "webhook.office.com",
+    "logic.azure.com",
+    "powerplatform.com",
+)
 
 
 @dataclass(slots=True)
@@ -111,6 +107,28 @@ def breach_notice_to_author(
     )
 
 
+def sla_breach_reassign(
+    story_key: str, slot: int, reviewer: str, url: str
+) -> Message:
+    return Message(
+        template="sla_breach_reassign",
+        title=f"⏰ SLA breached — PR Review {slot} on {story_key}",
+        text=(
+            f"PR Review {slot} on {story_key} (currently with {reviewer}) has passed "
+            "its SLA window. Please reassign this PR review to another team member."
+        ),
+        private=False,
+        facts={
+            "Story": story_key,
+            "Review": f"PR Review {slot}",
+            "Held by": reviewer,
+            "Action needed": "Reassign the review",
+        },
+        action_url=url,
+        action_label="Reassign in Relay",
+    )
+
+
 def new_assignment(story_key: str, slot: int, due: str, points: int, url: str) -> Message:
     return Message(
         template="assigned",
@@ -159,13 +177,56 @@ def rescue_shoutout(rescuer: str, story_key: str, url: str) -> Message:
     )
 
 
+def test_ping(app_url: str) -> Message:
+    return Message(
+        template="test_ping",
+        title="✅ Relay is connected",
+        text=(
+            "This is a test message from Relay. If you can see this card in your "
+            "Teams channel, your webhook is configured correctly."
+        ),
+        private=False,
+        facts={"Source": "Relay admin", "Status": "Connected"},
+        action_url=app_url,
+        action_label="Open Relay",
+    )
+
+
 # --------------------------------------------------------------------------
 # Delivery
 # --------------------------------------------------------------------------
+def _host_ok(url: str) -> bool:
+    try:
+        from urllib.parse import urlparse
+
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:  # noqa: BLE001
+        return False
+    return any(host == h or host.endswith("." + h) or host.endswith(h) for h in TEAMS_WEBHOOK_HOSTS)
+
+
+def validate_webhook(url: str | None) -> tuple[bool, str | None]:
+    u = (url or "").strip()
+    if not u:
+        return False, "No webhook URL provided"
+    if not u.startswith("https://"):
+        return False, "A Teams webhook URL must start with https://"
+    if not _host_ok(u):
+        return False, (
+            "That does not look like a Teams webhook. It should be an Incoming "
+            "Webhook (webhook.office.com) or a Workflows / Power Automate URL "
+            "(powerplatform.com or logic.azure.com)."
+        )
+    return True, None
+
+
 async def _post(url: str, payload: dict) -> tuple[bool, str | None]:
     if not url:
-        log.info("[teams dry-run] %s", payload["attachments"][0]["content"]["body"][0]["text"])
-        return True, None
+        log.info(
+            "[teams no-webhook] message not sent: %s",
+            payload["attachments"][0]["content"]["body"][0]["text"],
+        )
+        return False, "No webhook configured"
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             resp = await client.post(url, json=payload)
@@ -177,38 +238,27 @@ async def _post(url: str, payload: dict) -> tuple[bool, str | None]:
 
 
 async def send_direct(user_webhook: str | None, message: Message) -> tuple[bool, str | None]:
-    """Deliver to one person. Used for every breach and assignment notice."""
-    return await _post(user_webhook or settings.TEAMS_WEBHOOK_URL, message.to_adaptive_card())
+    if not user_webhook:
+        log.info("[teams] no personal webhook for a %s notice — skipped", message.template)
+        return False, "No personal webhook"
+    return await _post(user_webhook, message.to_adaptive_card())
 
 
-async def send_channel(
-    message: Message, webhook: str | None = None
-) -> tuple[bool, str | None]:
-    """Deliver to the shared channel - celebrations only.
-
-    The guard below is the tone rule made structural. If a private template
-    ever reaches this function it is a bug, and it fails loudly rather than
-    quietly shaming somebody in front of the team.
-    """
+async def send_channel(message: Message, webhook: str | None = None) -> tuple[bool, str | None]:
+    """Deliver to the shared sprint channel. Refuses private templates."""
     if message.private:
         raise ValueError(
             f"Template '{message.template}' is private and must not be sent to a channel"
         )
-    return await _post(webhook or settings.TEAMS_WEBHOOK_URL, message.to_adaptive_card())
-
-
-TEAMS_HOST_HINT = "webhook.office.com"
+    if not webhook:
+        log.info("[teams] no channel webhook for a %s message — skipped", message.template)
+        return False, "No channel webhook"
+    return await _post(webhook, message.to_adaptive_card())
 
 
 async def send_to(webhook: str, message: Message) -> tuple[bool, str | None]:
-    url = (webhook or "").strip()
-    if not url:
-        return False, "No webhook URL provided"
-    if not url.startswith("https://"):
-        return False, "A Teams webhook URL must start with https://"
-    if TEAMS_HOST_HINT not in url and "logic.azure.com" not in url:
-        return False, (
-            "That does not look like a Teams webhook. It should contain "
-            f"'{TEAMS_HOST_HINT}' (Connectors) or 'logic.azure.com' (Workflows)."
-        )
-    return await _post(url, message.to_adaptive_card())
+    """Send to an explicit webhook after validating it. Used by the test button."""
+    ok, err = validate_webhook(webhook)
+    if not ok:
+        return False, err
+    return await _post(webhook.strip(), message.to_adaptive_card())

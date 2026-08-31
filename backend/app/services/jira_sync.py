@@ -574,22 +574,15 @@ async def reconcile(
                     report.skipped.append(f"{review.jira_subtask_key}: {exc}")
                     continue
 
-            if not is_done(fields):
-                continue
+            jira_done = is_done(fields)
 
-            if review.status == ReviewStatus.PENDING:
-                # Done in Jira but never started here - usually historical
-                # work. Start then close it so the timeline stays coherent.
-                await engine.start_review(
-                    story, review, sprint, reason="Imported from Jira, already complete"
-                )
-
-            # Harvest the depth signal before scoring.
-            # Depth is summed across every repo this story touches.
+            # Auto-detect: has the assigned reviewer approved the PR in Bitbucket?
+            pr_approved = False
             comments = change_requests = None
             if bitbucket is not None and story.prs:
                 totals = {"comments_left": 0, "change_requests": 0}
                 seen_any = False
+                approver_ids: set = set()
                 for pr in story.prs:
                     if not (pr.id and pr.repo):
                         continue
@@ -597,12 +590,35 @@ async def reconcile(
                         activity = await bitbucket.pr_activity(pr.repo, pr.id)
                         totals["comments_left"] += activity.get("comments_left", 0)
                         totals["change_requests"] += activity.get("change_requests", 0)
+                        # pr_activity should expose approver bitbucket uuids/account ids
+                        for a in activity.get("approvals", []) or []:
+                            if a:
+                                approver_ids.add(a)
                         seen_any = True
                     except BitbucketError:
                         continue
                 if seen_any:
                     comments = totals["comments_left"]
                     change_requests = totals["change_requests"]
+                    # If the person who holds the review has approved, that IS the review.
+                    reviewer = await User.get(review.assignee_id) if review.assignee_id else None
+                    reviewer_keys = {
+                        k for k in (
+                            getattr(reviewer, "bitbucket_uuid", None),
+                            getattr(getattr(reviewer, "bitbucket", None), "account_id", None),
+                            getattr(getattr(reviewer, "bitbucket", None), "username", None),
+                        ) if k
+                    }
+                    pr_approved = bool(reviewer_keys & approver_ids)
+
+            if not (jira_done or pr_approved):
+                continue
+
+            if review.status == ReviewStatus.PENDING:
+                await engine.start_review(
+                    story, review, sprint,
+                    reason="Imported from Jira, already complete",
+                )
 
             result = await engine.complete_review(
                 story, review, sprint,

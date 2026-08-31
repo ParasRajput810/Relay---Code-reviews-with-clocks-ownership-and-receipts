@@ -1,11 +1,36 @@
-import { useBoard } from '../lib/queries';
+import { useState } from 'react';
+import { useBoard, useSession } from '../lib/queries';
+import { useQueryClient } from '@tanstack/react-query';
 import { StoryCard } from '../components/StoryCard';
 import { EmptyState, Loading } from '../components/Primitives';
+import { api } from '../lib/api';
 
 export default function SprintBoard() {
   const { data, isLoading } = useBoard();
+  const { data: me } = useSession();
+  const qc = useQueryClient();
+  const [escalatingId, setEscalatingId] = useState<string | null>(null);
   const stories = data?.stories ?? [];
   const blocked = stories.filter((s) => s.blocked_on_review).length;
+  const isAdmin = !!me?.is_admin;
+
+  const escalate = async (storyId: string) => {
+    const note = window.prompt('Why are you escalating this story?');
+    if (!note || note.trim().length < 3) return;
+    setEscalatingId(storyId);
+    try {
+      await api.post(`/admin/stories/${storyId}/escalate`, {
+        note: note.trim(),
+        slot: null,
+      });
+      qc.invalidateQueries({ queryKey: ['board'] });
+      qc.invalidateQueries({ queryKey: ['escalations'] });
+    } catch (e: any) {
+      window.alert(e?.message || 'Could not escalate this story.');
+    } finally {
+      setEscalatingId(null);
+    }
+  };
 
   return (
     <>
@@ -80,7 +105,21 @@ export default function SprintBoard() {
 
       <div className="grid-cards">
         {stories.map((s) => (
-          <StoryCard key={s.id} story={s} />
+          <div key={s.id} className="board-card-wrap">
+            <StoryCard story={s} />
+            {isAdmin && (
+              <div style={{ marginTop: 6, textAlign: 'right' }}>
+                <button
+                  className="btn btn-quiet"
+                  disabled={escalatingId === s.id}
+                  onClick={() => escalate(s.id)}
+                  title="Escalate this story regardless of review state"
+                >
+                  {escalatingId === s.id ? 'Escalating…' : 'Escalate'}
+                </button>
+              </div>
+            )}
+          </div>
         ))}
       </div>
     </>
